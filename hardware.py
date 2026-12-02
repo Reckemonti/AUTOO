@@ -37,6 +37,11 @@ class Hardware:
         if inv:
             p = -p
         p = max(-1.0, min(1.0, p))
+        # Untergrenze fuer ALLE Befehle: darunter bewegen sich die Motoren nicht (Test 02.12.2026: 40 %)
+        if abs(p) < 0.02:
+            p = 0.0
+        elif abs(p) < self.hw.u0:
+            p = self.hw.u0 if p > 0 else -self.hw.u0
         duty = abs(p) * 100.0
         if not self.echt:
             return
