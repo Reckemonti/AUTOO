@@ -15,6 +15,12 @@ bash installieren.sh
 sudo reboot
 ```
 
+## App öffnen
+
+Gerät (Handy oder Laptop) mit dem Hotspot «IPhone von Roman» verbinden, am Pi `hostname -I`,
+dann im Browser `http://172.20.10.x:8080`.
+**Klappt es nicht: [doku/App_verbinden.md](doku/App_verbinden.md)** (Schritt für Schritt mit Fehlersuche).
+
 ## Neue Version holen
 
 ```
@@ -28,6 +34,7 @@ Wurde `einstellungen.h` auf dem Pi geändert und `git pull` meldet einen Konflik
 
 | Datei | Inhalt |
 |---|---|
+| `App_verbinden.md` | Handy/Laptop mit der App verbinden, was tun wenn es nicht klappt |
 | `Pi_einrichten.pdf` | Pi einrichten, Schritt für Schritt |
 | `KI_Info_Pi_Einrichten.md` / `.pdf` | Infos für eine KI, die beim Einrichten hilft (als Ganzes in den Chat geben) |
 | `Auto2026_Anleitung_v5.pdf` | Inbetriebnahme, Wettbewerb, Karte scannen, Flaggen |
