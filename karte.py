@@ -10,6 +10,7 @@ import base64
 import json
 import math
 import os
+import subprocess
 import queue
 import threading
 import time
@@ -307,6 +308,8 @@ def _handler(z, befehle, intern):
             u = urlparse(self.path)
             q = {k: v[0] for k, v in parse_qs(u.query).items()}
             try:
+                if u.path.startswith("/system/"):
+                    return self._system(u.path.split("/system/", 1)[1], q)
                 if u.path.startswith("/befehl/"):
                     c = u.path.split("/befehl/", 1)[1].strip().lower()
                     if c in ("go", "stop", "mot", "s", "hand", "flaggen"):
@@ -328,7 +331,75 @@ def _handler(z, befehle, intern):
                 pass
             self._send(400, "text/plain", b"?")
 
+        def _system(self, was, q):
+            """Update von GitHub, Neustart, WLAN hinzufuegen. Nur im Stand (nicht waehrend einer Fahrt)."""
+            with z.lock:
+                modus = str(z.status.get("modus", ""))
+            if modus in ("Countdown", "Fahrt", "Flaggen abfahren", "Karte scannen (von Hand)", "Motortest"):
+                return self._send(409, "text/plain; charset=utf-8", ("Zuerst STOP (Modus: %s)" % modus).encode())
+            txt = _system_befehl(was, q)
+            return self._send(200, "text/plain; charset=utf-8", txt.encode())
+
     return H
+
+
+def _lauf(cmd, timeout=90):
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return r.returncode, (r.stdout + r.stderr).strip()
+    except Exception as e:
+        return 1, str(e)
+
+
+def _neustart_spaeter(sek=3):
+    def f():
+        time.sleep(sek)
+        rc, out = _lauf(["sudo", "-n", "/sbin/reboot"], 20)
+        if rc:   # sudo will ein Passwort: wenigstens das Programm neu starten (systemd startet es wieder)
+            print("Neustart nicht erlaubt (%s), starte nur das Programm neu." % out, flush=True)
+            import signal
+            os.kill(os.getppid(), signal.SIGKILL)   # Motoren stehen (nur im Stand erlaubt); systemd startet neu
+    threading.Thread(target=f, daemon=True).start()
+
+
+def _system_befehl(was, q):
+    if was == "update":
+        if not os.path.isdir(os.path.join(HIER, ".git")):
+            return ("Kein Git-Ordner (per USB-Stick kopiert). Einmal am Pi:\n"
+                    "mv ~/Auto2026_Pi ~/Auto2026_Pi_alt && git clone https://github.com/Reckemonti/AUTOO ~/Auto2026_Pi")
+        alt = _lauf(["git", "-C", HIER, "rev-parse", "--short", "HEAD"])[1]
+        rc, out = _lauf(["git", "-C", HIER, "pull", "--ff-only", "--autostash"])
+        neu = _lauf(["git", "-C", HIER, "rev-parse", "--short", "HEAD"])[1]
+        if rc:
+            return "Update FEHLGESCHLAGEN (Internet? Hotspot?):\n" + out
+        if alt == neu:
+            return "Schon die neuste Version (%s). Kein Neustart noetig." % neu
+        _neustart_spaeter()
+        return "Update %s -> %s geholt. Pi startet in 3 s neu, App in ca. 1 Minute neu laden.\n\n%s" % (alt, neu, out)
+    if was == "neustart":
+        _neustart_spaeter()
+        return "Pi startet in 3 s neu. App in ca. 1 Minute neu laden."
+    if was == "wlan":
+        ssid, pw = q.get("ssid", "").strip(), q.get("pw", "")
+        if not ssid or len(pw) < 8:
+            return "WLAN-Name fehlt oder Passwort kuerzer als 8 Zeichen."
+        name = "auto2026-" + "".join(ch if ch.isalnum() else "-" for ch in ssid)[:30]
+        _lauf(["sudo", "-n", "nmcli", "connection", "delete", name], 20)
+        rc, out = _lauf(["sudo", "-n", "nmcli", "connection", "add", "type", "wifi", "ifname", "wlan0", "con-name", name,
+                         "ssid", ssid, "wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", pw,
+                         "connection.autoconnect", "yes", "connection.autoconnect-priority", "40"], 30)
+        if rc:
+            return "WLAN nicht gespeichert: " + out
+        return "WLAN «%s» gespeichert. Der Pi verbindet sich damit, wenn der aktuelle Hotspot weg ist." % ssid
+    if was == "wlan_liste":
+        rc, out = _lauf(["nmcli", "-t", "-f", "NAME,TYPE,AUTOCONNECT-PRIORITY", "connection", "show"], 20)
+        aktiv = _lauf(["nmcli", "-t", "-f", "NAME", "connection", "show", "--active"], 20)[1]
+        zeilen = [z.split(":") for z in out.splitlines() if ":802-11-wireless:" in z]
+        return "\n".join("%s%s (Prioritaet %s)" % ("● " if x[0] in aktiv.splitlines() else "  ", x[0], x[2]) for x in zeilen) \
+            or "keine WLANs gespeichert"
+    if was == "version":
+        return _lauf(["git", "-C", HIER, "log", "-1", "--format=%h %cd %s", "--date=format:%d.%m. %H:%M"])[1]
+    return "?"
 
 
 KARTEN = os.path.join(HIER, "karten")

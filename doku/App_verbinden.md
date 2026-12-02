@@ -114,3 +114,20 @@ Achtung: der Pi hat dann kein Internet mehr (kein `git pull`).
 - Foto von `systemctl status auto2026` und `journalctl -u auto2026 -n 80`
 - Ausgabe von `hostname -I` und `sudo ss -tlnp | grep 8080`
 - Screenshot der Browser-Meldung, welches Gerät (iPhone / Android / Laptop)
+
+## 5. Update, Neustart, weiteres WLAN (in der App)
+
+Ganz unten in der App: **«System: Update, Neustart, WLAN»** antippen.
+
+- **Update holen + Neustart** (zweimal tippen): holt die neuste Version von GitHub und startet den Pi neu, wenn es etwas Neues gab. Der Pi braucht dafür Internet (Hotspot). Nach ca. 1 Minute die App neu laden.
+- **Pi neu starten** (zweimal tippen).
+- **WLAN hinzufügen**: Name und Passwort eintippen, «WLAN speichern». Der Pi merkt es sich und verbindet sich damit, wenn der aktuelle Hotspot nicht da ist. «Gespeicherte WLANs» zeigt alle, ● = gerade verbunden.
+
+Alles nur im Stand (nach STOP), nicht während einer Fahrt oder dem Motortest.
+
+**Einmalig nötig, wenn der Ordner per USB-Stick kopiert wurde** (kein Git-Ordner):
+
+```
+mv ~/Auto2026_Pi ~/Auto2026_Pi_alt && git clone https://github.com/Reckemonti/AUTOO ~/Auto2026_Pi
+cd ~/Auto2026_Pi && bash installieren.sh && sudo reboot
+```

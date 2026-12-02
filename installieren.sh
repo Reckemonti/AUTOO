@@ -30,7 +30,7 @@ After=network.target
 User=$BENUTZER
 WorkingDirectory=$ORDNER
 ExecStart=/usr/bin/python3 $ORDNER/auto2026.py
-Restart=on-failure
+Restart=always
 RestartSec=3
 
 [Install]

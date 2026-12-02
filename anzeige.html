@@ -94,6 +94,18 @@
       <div id="wechsel"></div>
       <div class="klein"><a href="/protokoll" target="_blank">Fahrtprotokoll</a> · <a href="/karte.pgm">Karte der letzten Fahrt (PGM)</a></div>
     </div>
+
+    <details class="box" id="sys">
+      <summary><b>System: Update, Neustart, WLAN</b></summary>
+      <div class="klein" id="version">Version: –</div>
+      <div class="reihe2"><button id="s-update" class="blau">Update holen + Neustart</button><button id="s-neustart">Pi neu starten</button></div>
+      <div class="klein">Update holt die neuste Version von GitHub (Pi braucht Internet über den Hotspot) und startet den Pi neu, wenn es etwas Neues gab. Nur im Stand.</div>
+      <b style="font-size:14px">WLAN hinzufügen</b>
+      <input id="w-ssid" placeholder="WLAN-Name (genau wie am Handy)" autocomplete="off" autocapitalize="off" style="font:16px system-ui;padding:10px;border-radius:8px;border:1px solid #3a434f;background:var(--fl2);color:var(--tx)">
+      <input id="w-pw" type="password" placeholder="Passwort (mind. 8 Zeichen)" autocomplete="off" style="font:16px system-ui;padding:10px;border-radius:8px;border:1px solid #3a434f;background:var(--fl2);color:var(--tx)">
+      <div class="reihe2"><button id="w-add" class="gruen">WLAN speichern</button><button id="w-liste">Gespeicherte WLANs</button></div>
+      <pre id="s-aus" class="klein" style="white-space:pre-wrap;margin:0"></pre>
+    </details>
   </div>
 </main>
 <script>
@@ -105,6 +117,20 @@ const post = (url) => fetch(url, { method: 'POST' }).catch(() => {});
 const befehl = (x) => post('/befehl/' + x);
 document.querySelectorAll('.stop').forEach((b) => b.onclick = () => befehl('stop'));
 $('go').onclick = () => befehl('go');
+const sysAus = (t) => { $('s-aus').textContent = t; };
+const sys = async (was, q = '') => {
+  sysAus('… läuft');
+  try { const r = await fetch('/system/' + was + q, { method: 'POST' }); sysAus(await r.text()); }
+  catch (e) { sysAus('Keine Antwort (Pi startet neu?)'); }
+};
+const zweimal = (id, text, f) => { const b = $(id); b.onclick = () => {
+  if (b.dataset.ok) { delete b.dataset.ok; b.textContent = text; f(); }
+  else { b.dataset.ok = 1; b.textContent = 'Sicher? Nochmals'; setTimeout(() => { delete b.dataset.ok; b.textContent = text; }, 4000); } }; };
+zweimal('s-update', 'Update holen + Neustart', () => sys('update'));
+zweimal('s-neustart', 'Pi neu starten', () => sys('neustart'));
+$('w-add').onclick = () => sys('wlan', '?ssid=' + encodeURIComponent($('w-ssid').value) + '&pw=' + encodeURIComponent($('w-pw').value));
+$('w-liste').onclick = () => sys('wlan_liste');
+$('sys').addEventListener('toggle', async () => { if ($('sys').open) { try { const r = await fetch('/system/version', { method: 'POST' }); $('version').textContent = 'Version: ' + await r.text(); } catch (e) {} } });
 $('mot').onclick = () => { if ($('mot').dataset.ok) { delete $('mot').dataset.ok; $('mot').textContent = 'Motortest'; befehl('mot'); } else { $('mot').dataset.ok = 1; $('mot').textContent = 'Aufgebockt? Nochmals'; setTimeout(() => { delete $('mot').dataset.ok; $('mot').textContent = 'Motortest'; }, 4000); } };
 $('hand').onclick = () => befehl('hand');
 $('k-neu').onclick = () => befehl('karte_neu');
