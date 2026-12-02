@@ -97,6 +97,99 @@ def liste(ordner=None):
         return []
 
 
+# ---------------- Hochladen auf GitHub (Branch «fahrten» im Repo AUTOO) ----------------
+# Der Pi schreibt mit einem eigenen SSH-Schluessel (Deploy-Key). Der Schluessel liegt NUR auf dem Pi, nie im Repo.
+REMOTE = "git@github.com:Reckemonti/AUTOO.git"
+BRANCH = "fahrten"
+SCHLUESSEL = os.path.expanduser("~/.ssh/auto2026_fahrten")
+ARBEIT = os.path.expanduser("~/auto2026_fahrten")       # eigener Git-Ordner, ausserhalb des Programm-Ordners
+WEB_LISTE = "https://github.com/Reckemonti/AUTOO/tree/fahrten/fahrten"
+KEY_SEITE = "https://github.com/Reckemonti/AUTOO/settings/keys/new"
+
+
+def _git(arbeit, *args, env=None, timeout=60):
+    import subprocess
+    try:
+        r = subprocess.run(["git", "-C", arbeit] + list(args), capture_output=True, text=True, timeout=timeout, env=env)
+        return r.returncode, (r.stdout + r.stderr).strip()
+    except Exception as e:   # noqa: BLE001
+        return 1, str(e)
+
+
+def schluessel(pfad=None):
+    """SSH-Schluessel fuer GitHub erzeugen (falls noch keiner da ist) und den oeffentlichen Teil zurueckgeben."""
+    import subprocess
+    pfad = pfad or SCHLUESSEL
+    if not os.path.exists(pfad + ".pub"):
+        os.makedirs(os.path.dirname(pfad), exist_ok=True)
+        try:
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "auto2026-pi-fahrten", "-f", pfad],
+                           capture_output=True, text=True, timeout=30, check=True)
+        except Exception as e:   # noqa: BLE001
+            return "Schluessel konnte nicht erzeugt werden: %s" % e
+    pub = open(pfad + ".pub").read().strip()
+    return ("Einmal einrichten (2 Minuten, am Handy oder Laptop):\n"
+            "1. %s oeffnen (bei GitHub angemeldet)\n"
+            "2. Title: Auto2026 Pi\n"
+            "3. Key: die Zeile unten komplett kopieren und einfuegen\n"
+            "4. Haken bei «Allow write access» setzen, «Add key»\n"
+            "Danach «Fahrten hochladen» druecken.\n\n%s" % (KEY_SEITE, pub))
+
+
+def hochladen(remote=None, schluessel_pfad=None, arbeit=None, quelle=None):
+    """Alle Aufzeichnungen in den Branch «fahrten» hochladen. Gibt einen Text fuer die App zurueck."""
+    import shutil
+    remote, schluessel_pfad = remote or REMOTE, schluessel_pfad or SCHLUESSEL
+    arbeit, quelle = arbeit or ARBEIT, quelle or ORDNER
+    dateien = liste(quelle)
+    if not dateien:
+        return "Noch keine Aufzeichnung zum Hochladen."
+    env = dict(os.environ)
+    if remote.startswith("git@"):
+        if not os.path.exists(schluessel_pfad):
+            return "Noch kein GitHub-Schluessel. Zuerst «Schluessel fuer GitHub» druecken und einrichten."
+        env["GIT_SSH_COMMAND"] = "ssh -i %s -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" % schluessel_pfad
+    os.makedirs(arbeit, exist_ok=True)
+    if not os.path.isdir(os.path.join(arbeit, ".git")):
+        _git(arbeit, "init", "-q")
+        _git(arbeit, "remote", "add", "origin", remote)
+    _git(arbeit, "remote", "set-url", "origin", remote)
+    _git(arbeit, "config", "user.name", "Auto2026 Pi")
+    _git(arbeit, "config", "user.email", "auto2026-pi@users.noreply.github.com")
+    rc, out = _git(arbeit, "ls-remote", "--heads", "origin", BRANCH, env=env)
+    if rc:
+        if "Permission denied" in out or "publickey" in out:
+            return "GitHub kennt den Schluessel noch nicht (oder ohne Schreibrecht). «Schluessel fuer GitHub» druecken " \
+                   "und einrichten.\n\n" + out[-400:]
+        return "Keine Verbindung zu GitHub (Internet am Hotspot?):\n" + out[-400:]
+    if out.strip():   # Branch gibt es schon: neusten Stand holen
+        rc, out = _git(arbeit, "fetch", "-q", "origin", BRANCH, env=env)
+        if rc:
+            return "Holen fehlgeschlagen:\n" + out[-400:]
+        _git(arbeit, "checkout", "-q", "-B", BRANCH, "FETCH_HEAD")
+        _git(arbeit, "reset", "-q", "--hard", "FETCH_HEAD")
+    else:             # erster Upload: leerer Branch
+        _git(arbeit, "symbolic-ref", "HEAD", "refs/heads/" + BRANCH)
+    ziel = os.path.join(arbeit, "fahrten")
+    os.makedirs(ziel, exist_ok=True)
+    neu = 0
+    for name, groesse in dateien:
+        p = os.path.join(ziel, name)
+        if not os.path.exists(p) or os.path.getsize(p) != groesse:
+            shutil.copy2(os.path.join(quelle, name), p)
+            neu += 1
+    if neu == 0:
+        return "Schon alles oben (%d Fahrten). %s" % (len(dateien), WEB_LISTE)
+    _git(arbeit, "add", "-A")
+    rc, out = _git(arbeit, "commit", "-q", "-m", "Fahrten vom %s: %d neu/geaendert" % (time.strftime("%d.%m.%Y %H:%M"), neu))
+    if rc:
+        return "Speichern (commit) fehlgeschlagen:\n" + out[-400:]
+    rc, out = _git(arbeit, "push", "-q", "origin", "HEAD:refs/heads/" + BRANCH, env=env, timeout=120)
+    if rc:
+        return "Hochladen fehlgeschlagen:\n" + out[-400:]
+    return "✓ %d Fahrt(en) hochgeladen. Claude kann sie jetzt holen.\n%s" % (neu, WEB_LISTE)
+
+
 def datei(name, ordner=None):
     """Pfad einer Aufzeichnung oder None (nur einfache Dateinamen aus dem Ordner, kein ../)"""
     ordner = ordner or ORDNER

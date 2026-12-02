@@ -28,6 +28,11 @@ gespeichert: 50 Zeilen pro Sekunde mit Zeit, PWM links/rechts, Lage aus der Kart
 und Info. Herunterladen: App → Reiter **⚙️ Update** → Kasten **Fahrtenschreiber** → Datei antippen.
 Auf dem Pi liegen sie in `fahrten/schreiber/` (die neusten 40 bleiben).
 
+**Hochladen statt herunterladen:** Knopf **⬆️ Fahrten hochladen** schickt alle Aufzeichnungen in den Branch
+[`fahrten`](https://github.com/Reckemonti/AUTOO/tree/fahrten/fahrten). Einmalig vorher: **Schlüssel für GitHub**
+drücken und den angezeigten Schlüssel unter *Settings → Deploy keys → Add deploy key* mit **Allow write access**
+eintragen. Der private Schlüssel bleibt auf dem Pi (`~/.ssh/auto2026_fahrten`), nie im Repo.
+
 ## Neue Version holen
 
 ```

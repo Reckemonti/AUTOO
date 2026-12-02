@@ -428,6 +428,12 @@ def _system_befehl(was, q):
         zeilen = [z.split(":") for z in out.splitlines() if ":802-11-wireless:" in z]
         return "\n".join("%s%s (Prioritaet %s)" % ("● " if x[0] in aktiv.splitlines() else "  ", x[0], x[2]) for x in zeilen) \
             or "keine WLANs gespeichert"
+    if was == "fahrten_hoch":   # Fahrtenschreiber: alle Aufzeichnungen in den Branch «fahrten» auf GitHub
+        import fahrtenschreiber
+        return fahrtenschreiber.hochladen()
+    if was == "schluessel":     # GitHub-Schluessel des Pi erzeugen/anzeigen (nur der oeffentliche Teil)
+        import fahrtenschreiber
+        return fahrtenschreiber.schluessel()
     if was == "version":
         return _lauf(["git", "-C", HIER, "log", "-1", "--format=%h %cd %s", "--date=format:%d.%m. %H:%M"])[1]
     return "?"

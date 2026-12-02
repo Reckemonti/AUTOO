@@ -131,9 +131,11 @@
 
     <details class="box" id="schreiber">
       <summary><b>Fahrtenschreiber</b> <span class="klein">(jede Fahrt als CSV)</span></summary>
-      <div class="klein">Jede Fahrt wird aufgezeichnet (50 Mal pro Sekunde: PWM, Lage aus der Karte, Abstand vorne). Neuste oben. Antippen = herunterladen, dann an Claude schicken.</div>
+      <div class="klein">Jede Fahrt wird aufgezeichnet (50 Mal pro Sekunde: PWM, Lage aus der Karte, Abstand vorne). «Fahrten hochladen» schickt alle auf GitHub (Branch «fahrten»), dort holt Claude sie ab. Nur im Stand, Pi braucht Internet.</div>
+      <button id="fahrt-hoch" class="blau" data-name="Fahrten hochladen" style="font-size:18px">⬆️ Fahrten hochladen</button>
+      <pre id="fahrt-aus" class="klein" style="white-space:pre-wrap;word-break:break-all;user-select:all"></pre>
       <div id="fahrtliste" class="klein">–</div>
-      <button id="fahrt-neu" data-name="Liste neu laden">Liste neu laden</button>
+      <div class="reihe2"><button id="fahrt-neu" data-name="Liste neu laden">Liste neu laden</button><button id="fahrt-key" data-name="Schlüssel für GitHub">Schlüssel für GitHub</button></div>
     </details>
 
     <details class="box" id="sys">
@@ -206,6 +208,17 @@ const fahrtenHolen = async () => {
 };
 $('t-wett').addEventListener('click', fahrtenHolen);
 $('fahrt-neu').onclick = () => { fahrtenHolen(); toast('✓ Liste neu geladen', true); };
+const fahrtSys = async (was, b) => {
+  const aus = $('fahrt-aus'); aus.textContent = '… läuft'; b.disabled = true;
+  try {
+    const r = await fetch('/system/' + was, { method: 'POST' }); const t = await r.text(); aus.textContent = t;
+    const ok = r.ok && !/fehlgeschlagen|Keine Verbindung|kennt den Schluessel|Noch kein|nicht erzeugt/.test(t);
+    toast((ok ? '✓ ' : '✗ ') + b.dataset.name, ok);
+  } catch (e) { aus.textContent = 'Keine Antwort vom Pi'; toast('✗ ' + b.dataset.name + ' – keine Antwort', false); }
+  b.disabled = false;
+};
+$('fahrt-hoch').onclick = () => fahrtSys('fahrten_hoch', $('fahrt-hoch'));
+$('fahrt-key').onclick = () => fahrtSys('schluessel', $('fahrt-key'));
 zweimal('s-neustart', 'Pi neu starten', () => sys('neustart'));
 $('w-add').onclick = () => sys('wlan', '?ssid=' + encodeURIComponent($('w-ssid').value) + '&pw=' + encodeURIComponent($('w-pw').value));
 $('w-liste').onclick = () => sys('wlan_liste');
