@@ -28,6 +28,23 @@ Bedingung: **Pi und Gerät sind im gleichen WLAN.**
 
    Auf iPhone und Laptop geht oft auch `http://auto2026.local:8080`, auf Android meist nicht.
 
+## 1b. Anderer Hotspot, IP unbekannt (Laptop)
+
+Hat sich das Netz geändert (anderer Hotspot), ist die IP anders. Am einfachsten am Laptop im Browser:
+
+```
+http://auto2026.local:8080
+```
+
+Geht das nicht, in PowerShell:
+
+```
+ping -4 auto2026.local
+```
+
+Die Antwort zeigt die IP (`Antwort von 192.168.x.y`). Sonst `ipconfig` (eigene IP, die ersten drei Zahlen merken)
+und `arp -a`: der Eintrag mit den gleichen ersten drei Zahlen (nicht `.1`, nicht `.255`) ist meist der Pi.
+
 ## 2. Laptop (empfohlen zum Testen)
 
 1. Laptop mit WLAN «IPhone von Roman» verbinden.
