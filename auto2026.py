@@ -390,6 +390,9 @@ class Auto:
         a, d = np.radians(np.asarray(sc[0], np.float64)), np.asarray(sc[1], np.float64)
         ok = d > 0.05
         x, y = d[ok] * np.cos(a[ok]), d[ok] * np.sin(a[ok])
+        # Punkte im eigenen Auto (+3 cm: Kabel, Halter, Raeder) sind kein Hindernis
+        eigen = (x > -HINTEN_LIDAR - 0.03) & (x < VORNE_LIDAR + 0.03) & (np.abs(y) < SEITE + 0.03)
+        x, y = x[~eigen], y[~eigen]
         spur = np.abs(y) < SEITE + 0.03
         vo = x[spur & (x > VORNE_LIDAR)] - VORNE_LIDAR
         hi = -HINTEN_LIDAR - x[spur & (x < -HINTEN_LIDAR)]
@@ -420,8 +423,6 @@ class Auto:
             info = []
             if v > 0:
                 vmax = 1.0 if vo > stop_v + 0.5 else max(0.0, (vo - stop_v) / 0.5)
-                if 0 < frei < hw.stopAbstand:     # alter Kegel-Test (sieht auch knapp neben der Spur)
-                    vmax = 0.0
                 if vmax < v:
                     v = vmax
                     info.append("vorne %.2f m" % vo)
