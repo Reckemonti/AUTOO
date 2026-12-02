@@ -3,15 +3,26 @@
 Ohne lgpio (z. B. am PC) laeuft eine Attrappe: dann wird nur gemerkt, was gesetzt wurde.
 PWM direkt auf die IN-Pins des L298N, ENA/ENB-Jumper bleiben gesteckt (wie beim ESP32).
 """
+import os
+
 try:
     import lgpio
 except ImportError:   # am PC
     lgpio = None
 
 
+TRIM_DATEI = os.path.join(os.path.dirname(os.path.abspath(__file__)), "trim.txt")
+TRIM_START = 0.10   # Auto zog beim Test (02.12.2026) nach links: rechte Seite etwas schwaecher
+
+
 class Hardware:
     def __init__(self, hw):
         self.hw = hw
+        self.trim = TRIM_START
+        try:
+            self.trim = max(-0.4, min(0.4, float(open(TRIM_DATEI).read().strip())))
+        except (OSError, ValueError):
+            pass
         self.echt = lgpio is not None
         self.letzte = (0.0, 0.0)
         self.h = None
@@ -36,11 +47,25 @@ class Hardware:
             lgpio.tx_pwm(self.h, in1, self.hw.pwmFreq, 0)
             lgpio.tx_pwm(self.h, in2, self.hw.pwmFreq, duty)
 
-    def motoren(self, l, r):
-        """l, r: -1..1 (Regler-Ausgang), wird mit MOTOR_PWM_MAX skaliert."""
+    def setze_trim(self, t):
+        """Geradeauslauf: t > 0 = rechte Seite schwaecher (Auto zieht sonst nach links), t < 0 = linke Seite schwaecher."""
+        self.trim = max(-0.4, min(0.4, float(t)))
+        self.letzte = None
+        try:
+            with open(TRIM_DATEI, "w") as f:
+                f.write("%.3f\n" % self.trim)
+        except OSError:
+            pass
+
+    def motoren(self, l, r, trim=True):
+        """l, r: -1..1 (Regler-Ausgang), wird mit MOTOR_PWM_MAX skaliert. trim: Geradeauslauf-Korrektur anwenden."""
         m = self.hw.motorPwmMax
+        if trim and self.trim > 0:
+            r *= 1.0 - self.trim
+        elif trim and self.trim < 0:
+            l *= 1.0 + self.trim
         l, r = round(float(l), 3), round(float(r), 3)
-        if (l, r) == self.letzte:   # lgpio nicht unnoetig neu setzen (PWM wuerde neu starten)
+        if self.letzte is not None and (l, r) == self.letzte:   # lgpio nicht unnoetig neu setzen (PWM wuerde neu starten)
             return
         self.letzte = (l, r)
         self._seite(self.hw.pinLIn1, self.hw.pinLIn2, l * m, self.hw.invertL)

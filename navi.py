@@ -1,7 +1,7 @@
 """Flaggen abfahren: Wegplanung auf der Karte (A*) und Wegverfolgung.
 
 planen(): laeuft im Karten-Prozess. Raster 10 cm aus der Karte, Waende um den Auto-Radius verbreitert, unbekannte Flaechen
-          gesperrt (das Auto faehrt nur, wo die Karte frei zeigt), Naehe zu Waenden kostet extra (Weg bleibt in der Mitte).
+          teuer (lieber im Bekannten fahren, aber um schlecht gescannte Ecken herum geht es trotzdem), Naehe zu Waenden kostet extra (Weg bleibt in der Mitte).
 folgen(): laeuft im Hauptprogramm, 50 mal pro Sekunde. Zielpunkt 0,45 m voraus auf dem Weg: ist er mehr als 40 Grad
           neben der Fahrtrichtung, dreht das Auto auf der Stelle, sonst faehrt es mit Lenken.
 """
@@ -13,6 +13,7 @@ import numpy as np
 ZELLE = 0.10          # m, Planungsraster
 AUTO_RADIUS = 0.20    # m, Waende werden so weit verbreitert
 NAH = 0.45            # m, naeher an einer Wand kostet extra
+UNBEKANNT_KOSTEN = 6.0   # unbekannte Zelle kostet so viel mehr wie freie (Weg bleibt lieber im Bekannten)
 
 
 def _verbreitern(belegt, r_zellen):
@@ -38,9 +39,11 @@ def raster(slam):
     Lb = L[:h, :w].reshape(h // f, f, w // f, f)
     belegt = Lb.max(axis=(1, 3)) > 0.5
     frei = Lb.mean(axis=(1, 3)) < -0.2
-    sperre = _verbreitern(belegt, int(math.ceil(AUTO_RADIUS / ZELLE))) | ~frei
+    # Unbekannt (grau) ist nicht gesperrt, nur teuer: um Ecken sieht der LiDAR beim Scannen oft nur streifend hin,
+    # dort ist die Karte nicht sicher "frei". Waende bleiben gesperrt, vor Unerwartetem haelt das Auto (STOP_ABSTAND).
+    sperre = _verbreitern(belegt, int(math.ceil(AUTO_RADIUS / ZELLE)))
     nah = _verbreitern(belegt, int(math.ceil(NAH / ZELLE)))
-    kosten = np.where(nah, 3.0, 1.0)
+    kosten = np.where(nah, 3.0, 1.0) + np.where(frei, 0.0, UNBEKANNT_KOSTEN)
     x0 = (j0 - slam.cx) * slam.res
     y0 = (i0 - slam.cy) * slam.res
     return sperre, kosten, x0, y0

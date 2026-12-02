@@ -12,6 +12,7 @@ Befehle im Terminal: go, stop, s, sensor, mot, log  (oder im Browser)
 Alle Einstellungen: einstellungen.h
 """
 import argparse
+import math
 import multiprocessing as mp
 import os
 import queue
@@ -31,7 +32,8 @@ from lidar_a3 import LidarA3          # noqa: E402
 import karte                          # noqa: E402
 import navi                           # noqa: E402
 
-MODI = ["bereit", "Countdown", "Fahrt", "Motortest", "Sensoranzeige", "Karte scannen (von Hand)", "Flaggen abfahren"]
+MODI = ["bereit", "Countdown", "Fahrt", "Motortest", "Sensoranzeige", "Karte scannen (von Hand)", "Flaggen abfahren",
+        "Standort pruefen (dreht 3x)"]
 JOY_TIMEOUT = 0.5   # s: kommt so lange kein Joystick-Signal vom Handy, bleibt das Auto stehen (Totmann)
 TEST = [(0.4, 0, 0.7), (0, 0, 0.3), (-0.4, 0, 0.7), (0, 0, 0.3), (0, 0.4, 0.7), (0, 0, 0.3), (0, -0.4, 0.7), (0, 0, 0.3)]
 TAKT = 0.02   # 50 Hz wie auf dem ESP32
@@ -118,7 +120,7 @@ class Auto:
             "lidar_punkte": self.lid.punkte_pro_umdrehung, "vorne": scan_min(a, d, 0, 15), "links": scan_min(a, d, 90, 5),
             "rechts": scan_min(a, d, 270, 5), "hdg": z["hdg"], "soll": z["cmdHdg"], "pwm": list(self.pwm),
             "wechsel": self.wechsel_txt[-10:], "protokoll_datei": self.protokoll_pfad,
-            "fahrt_ordner": self.ordner,
+            "fahrt_ordner": self.ordner, "trim": self.hw.trim,
         }
 
     def sensor_zeile(self):
@@ -133,6 +135,9 @@ class Auto:
         if isinstance(c, tuple):        # Joystick vom Handy
             if c[0] == "fahr" and self.mode == 5:
                 self.joy = (max(-1.0, min(1.0, c[1])), max(-1.0, min(1.0, c[2])), time.monotonic())
+            elif c[0] == "trim":
+                self.hw.setze_trim(c[1])
+                aus("Geradeauslauf: %+.0f %%" % (self.hw.trim * 100))
             return
         c = c.strip().lower()
         if not c:
@@ -165,6 +170,16 @@ class Auto:
                 return
             self.mode, self.joy, self.app_info = 5, (0.0, 0.0, 0.0), "Karte scannen: mit dem Joystick fahren"
             aus(self.app_info)
+        elif c == "orten":
+            if self.mode not in (0, 4):
+                aus("Erst STOP, dann Standort pruefen.")
+                return
+            if not self.lid.lebt(self.ctl.hw.lidarTimeout):
+                self.letzter_grund = "LiDAR liefert keine Daten"
+                return
+            self.mode, self.mode_t, self.orten_winkel, self.orten_th = 7, time.monotonic(), 0.0, None
+            self.app_info = "Standort pruefen: dreht 3 mal auf der Stelle"
+            aus(self.app_info)
         elif c == "flaggen":
             if self.mode not in (0, 4):
                 aus("Erst STOP, dann Flaggen abfahren.")
@@ -196,6 +211,8 @@ class Auto:
         war_fahrt = self.mode == 2
         if self.mode == 6:
             self.an_karte(("nav", False))
+        if self.mode == 7:
+            self.an_karte(("orten_fertig", why))
         self.mode = 0
         self.app_info = ""
         self.hw.motoren(0, 0)
@@ -235,7 +252,7 @@ class Auto:
         # Taster (gegen GND): Start bzw. Stop, 1 s entprellt
         if self.hw.taste() and jetzt - self.taste_t > 1.0:
             self.taste_t = jetzt
-            if self.mode in (1, 2, 3, 5, 6):
+            if self.mode in (1, 2, 3, 5, 6, 7):
                 self.stop("Taste")
             else:
                 self.start()
@@ -245,7 +262,7 @@ class Auto:
             self.umdr_alt = self.lid.umdrehungen
             sa, sd = self.lid.letzter_scan
             z = self.ctl.zustand()
-            modus = {2: "wettbewerb", 5: "hand", 6: "flaggen"}.get(self.mode, "bereit")
+            modus = {2: "wettbewerb", 5: "hand", 6: "flaggen", 7: "orten"}.get(self.mode, "bereit")
             if modus == "wettbewerb":
                 hdg, odo = z["hdg"], z["odo"]
             elif modus in ("hand", "flaggen"):
@@ -269,7 +286,7 @@ class Auto:
             return
         if self.mode == 3:
             l, r, dauer = TEST[self.test_i]
-            self.hw.motoren(l, r)
+            self.hw.motoren(l, r, trim=False)
             self.pwm = (l, r)
             if jetzt - self.mode_t > dauer:
                 self.mode_t = jetzt
@@ -285,7 +302,7 @@ class Auto:
                 self.t_sensor = jetzt
                 aus(self.sensor_zeile())
             return
-        if self.mode in (5, 6):
+        if self.mode in (5, 6, 7):
             self.app_schritt(jetzt)
             return
         if self.mode != 2:
@@ -376,6 +393,28 @@ class Auto:
                 x /= m
                 return 0.0 if abs(x) < 0.05 else (1 if x > 0 else -1) * (hw.u0 + abs(x) * (hw.handPwmMax - hw.u0))
             pl, pr = pwm(L), pwm(R)
+        elif self.mode == 7:   # Standort pruefen: 3 Umdrehungen auf der Stelle, die Karte ortet dabei mit
+            try:
+                while True:
+                    m = self.zur_steuerung.get_nowait()
+                    if m[0] == "pose":
+                        th = m[1]
+                        if self.orten_th is not None:
+                            d = (th - self.orten_th + math.pi) % (2 * math.pi) - math.pi
+                            self.orten_winkel += abs(d)
+                        self.orten_th = th
+            except queue.Empty:
+                pass
+            umdr = self.orten_winkel / (2 * math.pi)
+            if umdr >= 3.0:
+                self.stop("Standort geprueft (3 Umdrehungen)")
+                return
+            if jetzt - self.mode_t > 60.0:
+                self.stop("Standort pruefen: nach 60 s abgebrochen (dreht das Auto? NAV_DREH_PWM)")
+                return
+            p = hw.navDrehPwm
+            pl, pr = -p, p
+            self.app_info = "Standort pruefen: %.1f von 3 Umdrehungen" % umdr
         else:                # Flaggen abfahren
             try:
                 while True:
@@ -434,6 +473,14 @@ class Auto:
 
     def _lidar_starten(self, melden=False):
         fehler = "kein USB-Seriell-Geraet gefunden"
+        if self.lid.ser is not None and not getattr(self, "_lid_versucht", False):   # Schnittstelle schon da (Test)
+            self._lid_versucht = True
+            try:
+                self.lid.start()
+                return True
+            except Exception as e:
+                fehler = str(e)
+        self._lid_versucht = True
         for port in self._lidar_ports():
             if not os.path.exists(port):
                 fehler = "%s gibt es nicht" % port

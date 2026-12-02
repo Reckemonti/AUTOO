@@ -62,3 +62,10 @@ gpio=12,13,18,19=op,dl
 ```
 
 Hilft das nicht ganz: je einen **10-kΩ-Widerstand** von IN1, IN2, IN3, IN4 nach GND (am L298N).
+
+## 7. Auto zieht beim Geradeausfahren zur Seite
+
+In der App, Reiter «Karte scannen»: Regler **Geradeauslauf**.
+Zieht das Auto nach **links** → Regler nach **rechts** (+), zieht es nach rechts → nach links (−).
+Start: +10 %. Der Wert wird auf dem Pi gespeichert (`trim.txt`) und gilt für alle Fahrarten (nicht für den Motortest).
+Einstellen: von Hand mit Joystick ganz gerade nach vorne fahren, Regler verschieben, bis das Auto gerade fährt.

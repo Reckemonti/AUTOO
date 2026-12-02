@@ -312,12 +312,15 @@ def _handler(z, befehle, intern):
                     return self._system(u.path.split("/system/", 1)[1], q)
                 if u.path.startswith("/befehl/"):
                     c = u.path.split("/befehl/", 1)[1].strip().lower()
-                    if c in ("go", "stop", "mot", "s", "hand", "flaggen"):
+                    if c in ("go", "stop", "mot", "s", "hand", "flaggen", "orten"):
                         befehle.put(c)                        # an das Hauptprogramm (Motoren)
                         return self._send(200, "text/plain", b"ok")
                     if c in ("karte_neu", "karte_speichern", "karte_laden", "flagge_weg", "flaggen_weg"):
                         intern.put((c,))                      # an die Karte
                         return self._send(200, "text/plain", b"ok")
+                if u.path == "/trim":                         # Geradeauslauf -0.4..0.4
+                    befehle.put(("trim", float(q.get("t", 0))))
+                    return self._send(200, "text/plain", b"ok")
                 if u.path == "/fahr":                         # Joystick: v vorwaerts, w links (-1..1)
                     befehle.put(("fahr", float(q.get("v", 0)), float(q.get("w", 0))))
                     return self._send(200, "text/plain", b"ok")
@@ -513,6 +516,13 @@ def prozess(eingang, befehle, lidar_x, port_web=8080, zur_steuerung=None, flagge
             nav.update(aktiv=m[1], idx=0, pfad=[], plan_idx=-1)
             with z.lock:
                 z.nav_pfad, z.nav_idx = [], (0 if m[1] else -1)
+        elif art == "orten_fertig":
+            g = slam.guete
+            if "geprueft" in m[1]:
+                melde("Standort geprueft: Passung %d %%. %s" % (g * 100, "Gut, Flaggen koennen abgefahren werden." if g >= 0.5
+                      else "Schlecht: Standort stimmt wohl nicht, nochmals setzen (Stelle und Richtung)."))
+            else:
+                melde("Standort pruefen beendet: %s (Passung %d %%)" % (m[1], g * 100))
         elif art == "status":
             with z.lock:
                 z.status = m[1]
@@ -537,6 +547,11 @@ def prozess(eingang, befehle, lidar_x, port_web=8080, zur_steuerung=None, flagge
             eintragen = modus in ("wettbewerb", "hand") or (modus == "bereit" and slam.scans < 3)
             slam.scan(a, d, hdg, odo, eintragen)
             navigation()
+            if modus == "orten" and zur_steuerung is not None:
+                try:
+                    zur_steuerung.put_nowait(("pose", float(slam.pose[2]), time.monotonic()))
+                except queue.Full:
+                    pass
             jetzt = time.monotonic()
             with z.lock:
                 z.pose = [float(slam.pose[0]), float(slam.pose[1]), float(math.degrees(slam.pose[2]))]
