@@ -65,10 +65,13 @@ class Hardware:
     def motoren(self, l, r, trim=True):
         """l, r: -1..1 (Regler-Ausgang), wird mit MOTOR_PWM_MAX skaliert. trim: Geradeauslauf-Korrektur anwenden."""
         m = self.hw.motorPwmMax
+        # Trim nur auf den Anteil ueber U0 (darunter steht der Motor): sonst wuerde eine Seite bei langsamer Fahrt ganz stehen
+        u0 = self.hw.u0
+        ueber = lambda p, f: p if abs(p) <= u0 else (1 if p > 0 else -1) * (u0 + (abs(p) - u0) * f)
         if trim and self.trim > 0:
-            r *= 1.0 - self.trim
+            r = ueber(r, 1.0 - self.trim)
         elif trim and self.trim < 0:
-            l *= 1.0 + self.trim
+            l = ueber(l, 1.0 + self.trim)
         l, r = round(float(l), 3), round(float(r), 3)
         if self.letzte is not None and (l, r) == self.letzte:   # lgpio nicht unnoetig neu setzen (PWM wuerde neu starten)
             return

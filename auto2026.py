@@ -423,21 +423,37 @@ class Auto:
                 self.steckt = soll > 0.15 and ist < 0.04   # dreht durch und kommt gar nicht vom Fleck
         else:
             self.griff_hist, self.rutscht, self.steckt = [], False, False
-        self.griff = max(0.55, self.griff - 0.6 * dt) if self.rutscht else min(1.0, self.griff + 0.15 * dt)
-        if getattr(self, "steckt", False) and self.mode == 6 and jetzt > getattr(self, "befreien_bis", 0.0) + 2.0 \
-                and self.freiraum()[1] > 0.15:   # nur wenn hinten Platz ist
-            self.befreien_ab, self.befreien_bis, self.griff_hist = jetzt, jetzt + 1.2, []
-            aus("Rutscht: Auto befreit sich (kurz zurueck)")
-        if jetzt < getattr(self, "befreien_bis", 0.0):
-            p = 0.0 if jetzt - self.befreien_ab < 0.3 else -(hw.u0 + 0.25)   # 0,3 s Pause, dann 0,9 s zurueck
-            self.pwm_alt = (p, p)
-            return p, p
+        self.griff = 1.0   # keine automatische Kraftreduktion mehr (Nico: nicht noetig, bremste faelschlich)
+        # Umfahren: steht ein Hindernis laenger als 1 s vorne im Weg oder steckt das Auto fest -> kurz zurueck und die
+        # Karte plant einen neuen Weg, der das Gesehene meidet. Rueckwaerts nur, wenn hinten Platz ist.
+        if self.mode == 6:
+            if "Hindernis vorne" in self.app_info:
+                self.block_t = getattr(self, "block_t", None) or jetzt
+            else:
+                self.block_t = None
+            hinten_frei = self.freiraum()[1] > 0.15
+            if (getattr(self, "steckt", False) or (self.block_t and jetzt - self.block_t > 1.0)) \
+                    and jetzt > getattr(self, "befreien_bis", 0.0) + 1.5:
+                self.befreien_ab, self.befreien_bis, self.griff_hist, self.block_t = jetzt, jetzt + (1.0 if hinten_frei else 0.3), [], None
+                self.an_karte(("blockiert",))
+                aus("Hindernis/feststecken: zurueck und neu planen")
+            if jetzt < getattr(self, "befreien_bis", 0.0):
+                p = 0.0 if jetzt - self.befreien_ab < 0.3 or not self.freiraum()[1] > 0.10 else -(hw.u0 + 0.1)
+                self.pwm_alt = (p, p)
+                self.app_info = "weicht aus: zurueck, neuer Weg"
+                return p, p
+
+        if pl * pr < 0:   # Drehen auf der Stelle: volle Kraft sofort, ohne Rampe und ohne Griff-Abzug
+            self.pwm_alt = (pl, pr)
+            return pl, pr
 
         def anpassen(p, alt):
             if p != 0.0 and abs(p) > hw.u0:
                 p = (1 if p > 0 else -1) * (hw.u0 + (abs(p) - hw.u0) * self.griff)
             if p == 0.0 or abs(p) < abs(alt) and p * alt >= 0:   # anhalten / langsamer: sofort
                 return p
+            if alt * p <= 0:                                     # Anfahren / Richtungswechsel: ab U0 (darunter steht er)
+                alt = math.copysign(hw.u0, p)
             return alt + max(-RAMPE * dt, min(RAMPE * dt, p - alt))
         pl, pr = anpassen(pl, self.pwm_alt[0]), anpassen(pr, self.pwm_alt[1])
         self.pwm_alt = (pl, pr)

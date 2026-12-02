@@ -7,11 +7,12 @@ folgen(): laeuft im Hauptprogramm, 50 mal pro Sekunde. Zielpunkt 0,45 m voraus a
 """
 import heapq
 import math
+import time
 
 import numpy as np
 
 ZELLE = 0.10          # m, Planungsraster
-SPUR = 0.13           # m, Abstand der Raeder links-rechts (Autobreite 132 mm)
+SPUR = 0.30           # m, wirksame Spur: Panzerlenkung rutscht in Kurven, braucht mehr Unterschied als die echten 13 cm
 _dreht = False        # Wegverfolgung dreht gerade auf der Stelle (Hysterese)
 # Auto ab Bezugspunkt: vorne 0,12 m, hinten 0,125 m, seitlich 0,066 m (LiDAR 0,065 m vor dem Bezugspunkt, Masse Nico
 # 02.12.2026) -> weiteste Ecke 0,141 m. Schutzzone = Ecke + 1 cm (dreht das Auto, ueberstreicht es diesen Kreis).
@@ -35,7 +36,7 @@ def _verbreitern(belegt, r_zellen):
     return out
 
 
-def raster(slam):
+def raster(slam, extra=None):
     """Planungsraster aus der Karte: (sperre, kosten, x0, y0). Index [i, j] = Zeile (y), Spalte (x)."""
     i0, i1, j0, j1 = slam.box
     i0, j0 = max(0, i0 - 4), max(0, j0 - 4)
@@ -46,6 +47,12 @@ def raster(slam):
     Lb = L[:h, :w].reshape(h // f, f, w // f, f)
     belegt = Lb.max(axis=(1, 3)) > 0.5
     frei = Lb.mean(axis=(1, 3)) < -0.2
+    if extra is not None and len(extra):   # Hindernisse, die der LiDAR gerade sieht (nicht in der Karte): auch meiden
+        ex = np.asarray(extra, np.float64)
+        jj = ((ex[:, 0] - (j0 - slam.cx) * slam.res) / ZELLE).astype(int)
+        ii = ((ex[:, 1] - (i0 - slam.cy) * slam.res) / ZELLE).astype(int)
+        ok = (ii >= 0) & (ii < belegt.shape[0]) & (jj >= 0) & (jj < belegt.shape[1])
+        belegt[ii[ok], jj[ok]] = True
     # Unbekannt (grau) ist nicht gesperrt, nur teuer: um Ecken sieht der LiDAR beim Scannen oft nur streifend hin,
     # dort ist die Karte nicht sicher "frei". Waende bleiben gesperrt, vor Unerwartetem haelt das Auto (STOP_ABSTAND).
     sperre = _verbreitern(belegt, AUTO_RADIUS / ZELLE)
@@ -70,9 +77,9 @@ def _naechste_freie(sperre, i, j, r):
     return (best[1], best[2]) if best else None
 
 
-def planen(slam, start_xy, ziel_xy, max_knoten=250000):
-    """Weg von start nach ziel als Liste [(x, y), ...] in m, oder None (kein Weg)."""
-    sperre, kosten, x0, y0 = raster(slam)
+def planen(slam, start_xy, ziel_xy, max_knoten=250000, extra=None):
+    """Weg von start nach ziel als Liste [(x, y), ...] in m, oder None (kein Weg). extra = zusaetzliche Hindernis-Punkte."""
+    sperre, kosten, x0, y0 = raster(slam, extra)
     h, w = sperre.shape
     zelle = lambda x, y: (int((y - y0) / ZELLE), int((x - x0) / ZELLE))
     si, sj = zelle(*start_xy)
@@ -178,17 +185,21 @@ def folgen(pose, pfad, einst, vorne_frei):
     # Zielpunkt: erster Punkt nach dem naechsten, der mindestens 0,60 m entfernt ist (sonst das Ende)
     ziel = P[-1]
     for m in range(k, len(P)):
-        if d[m] >= 0.60:
+        if d[m] >= 0.80:
             ziel = P[m]
             break
     rest = float(np.hypot(P[-1, 0] - x, P[-1, 1] - y))
     fehler = math.atan2(ziel[1] - y, ziel[0] - x) - th
     fehler = (fehler + math.pi) % (2 * math.pi) - math.pi
     # Auf der Stelle drehen ab 55 Grad, weiterfahren erst unter 20 Grad (sonst wechselt es dauernd: ruckelt)
+    # Auf der Stelle drehen ab 60 Grad, bis unter 30 Grad (den Rest macht die Kurve). Volle Kraft dreht schnell, der LiDAR
+    # sieht aber nur 10 mal pro Sekunde: unter 90 Grad darum in Stoessen (0,12 s drehen, 0,2 s warten) -> kein Ueberdrehen
     global _dreht
-    if abs(fehler) > math.radians(55) or (_dreht and abs(fehler) > math.radians(20)):
+    if abs(fehler) > math.radians(60) or (_dreht and abs(fehler) > math.radians(30)):
         _dreht = True
         p = einst["dreh_pwm"] * (1 if fehler > 0 else -1)
+        if abs(fehler) < math.radians(90) and (time.monotonic() % 0.32) > 0.12:
+            return 0.0, 0.0, "dreht zum Weg (%.0f Grad)" % math.degrees(fehler)
         return -p, p, "dreht zum Weg (%.0f Grad)" % math.degrees(fehler)
     _dreht = False
     if 0 < vorne_frei < einst["stop"]:
@@ -198,8 +209,8 @@ def folgen(pose, pfad, einst, vorne_frei):
     if 0 < vorne_frei < einst["stop"] + 0.5:                # vor Hindernissen langsamer
         tempo *= max(0.3, (vorne_frei - einst["stop"]) / 0.5)
     # Pure Pursuit: Kreisbogen zum Zielpunkt, Kruemmung k = 2 sin(fehler) / Abstand; Raeder innen/aussen mit v -+ w*Spur/2
-    ld = max(0.2, float(math.hypot(ziel[0] - x, ziel[1] - y)))
-    k = max(-4.0, min(4.0, 2.0 * math.sin(fehler) / ld))
+    ld = max(0.3, float(math.hypot(ziel[0] - x, ziel[1] - y)))
+    k = max(-2.5, min(2.5, 2.0 * math.sin(fehler) / ld))
     vl, vr = tempo * (1 - k * SPUR / 2), tempo * (1 + k * SPUR / 2)
     pwm = lambda v: 0.0 if abs(v) < 0.01 else (1 if v > 0 else -1) * (einst["u0"] + abs(v) / einst["kV"])
     return pwm(vl), pwm(vr), "faehrt zur Flagge (noch %.1f m)" % rest

@@ -490,7 +490,8 @@ def prozess(eingang, befehle, lidar_x, port_web=8080, zur_steuerung=None, flagge
         jetzt = time.monotonic()
         if nav["idx"] < len(fl) and (nav["plan_idx"] != nav["idx"] or jetzt - nav["t_plan"] > 3.0 or not nav["pfad"]):
             from navi import planen
-            p = planen(slam, (x, y), fl[nav["idx"]])
+            extra = nav["temp"][1] if nav.get("temp") and jetzt - nav["temp"][0] < 30.0 else None
+            p = planen(slam, (x, y), fl[nav["idx"]], extra=extra)
             nav["t_plan"], nav["plan_idx"] = jetzt, nav["idx"]
             if p is None:
                 melde("Kein Weg zu Flagge %d gefunden (Karte dort unbekannt oder zu eng)." % (nav["idx"] + 1))
@@ -532,8 +533,18 @@ def prozess(eingang, befehle, lidar_x, port_web=8080, zur_steuerung=None, flagge
             nav.update(aktiv=m[1], idx=0, pfad=[], plan_idx=-1)
             if not m[1]:
                 nav["ziele"] = None
+                nav["temp"] = None
             with z.lock:
                 z.nav_pfad, z.nav_idx = [], (0 if m[1] else -1)
+        elif art == "blockiert":   # Steuerung kommt nicht weiter: was der LiDAR jetzt nahe sieht, als Hindernis einplanen
+            pts = slam.letzte_punkte
+            if pts is not None and len(pts):
+                d = np.hypot(pts[:, 0] - slam.pose[0], pts[:, 1] - slam.pose[1])
+                nah = pts[d < 1.2]
+                alt = nav["temp"][1] if nav.get("temp") and time.monotonic() - nav["temp"][0] < 30.0 else np.zeros((0, 2))
+                nav["temp"] = (time.monotonic(), np.vstack([alt, nah]) if len(nah) else alt)
+            nav["plan_idx"] = -1
+            melde("Hindernis: fahre zurueck und plane einen Weg darum herum.")
         elif art == "orten_fertig":
             g = slam.guete
             if "gescannt" in m[1]:
