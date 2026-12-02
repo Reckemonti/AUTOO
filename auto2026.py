@@ -400,11 +400,9 @@ class Auto:
 
     def lauf(self):
         self.karte.start()
-        try:
-            self.lid.start()
-        except Exception as e:
-            aus("LiDAR startet nicht (%s). Ist der USB-Adapter eingesteckt? Port mit --port angeben." % e)
-            raise
+        if not self._lidar_starten(melden=True):
+            # ohne LiDAR trotzdem weiterlaufen: die Handy-App zeigt "KEINE DATEN", Fahren ist gesperrt
+            threading.Thread(target=self._lidar_wiederholen, daemon=True).start()
         aus("Auto2026 v5 (Raspberry Pi) bereit. Taster = Start. Anzeige: http://<Pi>:8080  ('hilfe' fuer Befehle)")
         if sys.stdin and sys.stdin.isatty():
             threading.Thread(target=self._stdin, daemon=True).start()
@@ -422,6 +420,44 @@ class Auto:
                 time.sleep(warte)
             else:
                 naechst = time.monotonic()   # zu langsam: nicht aufholen
+
+    def _lidar_ports(self):
+        import glob
+        ports = [self.lid.port] + sorted(glob.glob("/dev/serial/by-id/*")) + sorted(glob.glob("/dev/ttyUSB*")) \
+            + sorted(glob.glob("/dev/ttyACM*"))
+        return list(dict.fromkeys(p for p in ports if p))
+
+    def _lidar_starten(self, melden=False):
+        fehler = "kein USB-Seriell-Geraet gefunden"
+        for port in self._lidar_ports():
+            if not os.path.exists(port):
+                fehler = "%s gibt es nicht" % port
+                continue
+            try:
+                if self.lid.ser is not None:
+                    try:
+                        self.lid.ser.close()
+                    except Exception:
+                        pass
+                    self.lid.ser = None
+                self.lid.port = port
+                self.lid.start()
+                aus("LiDAR an %s gestartet." % port)
+                return True
+            except Exception as e:
+                fehler = "%s: %s" % (port, e)
+        if melden:
+            aus("LiDAR startet nicht (%s). USB-Adapter eingesteckt? 'ls /dev/ttyUSB*' pruefen. "
+                "Handy-App laeuft trotzdem, neuer Versuch alle 3 s." % fehler)
+        return False
+
+    def _lidar_wiederholen(self):
+        n = 0
+        while True:
+            time.sleep(3.0)
+            n += 1
+            if self._lidar_starten(melden=(n % 10 == 0)):
+                return
 
     def _stdin(self):
         for zeile in sys.stdin:
