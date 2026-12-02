@@ -38,6 +38,7 @@ MODI = ["bereit", "Countdown", "Fahrt", "Motortest", "Sensoranzeige", "Karte sca
 VORNE_LIDAR, HINTEN_LIDAR, SEITE = 0.055, 0.190, 0.066
 LIDAR_VOR_DREHPUNKT = 0.065                       # LiDAR sitzt so weit vor dem Drehpunkt (Bezugspunkt der Karte)
 ECKE_RADIUS = math.hypot(HINTEN_LIDAR - LIDAR_VOR_DREHPUNKT, SEITE)   # weiteste Ecke vom Drehpunkt (0,141 m)
+RAMPE = 1.5           # PWM pro Sekunde: so schnell darf die Kraft beim Anfahren steigen (weniger Durchdrehen)
 NAV_TEMPO_MAX = 1.0   # m/s, hoechstes Tempo beim Flaggen-Abfahren (Regler in der App)
 JOY_TIMEOUT = 0.5   # s: kommt so lange kein Joystick-Signal vom Handy, bleibt das Auto stehen (Totmann)
 TEST = [(0.4, 0, 0.7), (0, 0, 0.3), (-0.4, 0, 0.7), (0, 0, 0.3), (0, 0.4, 0.7), (0, 0, 0.3), (0, -0.4, 0.7), (0, 0, 0.3)]
@@ -188,7 +189,7 @@ class Auto:
             self.mode, self.joy, self.app_info = 5, (0.0, 0.0, 0.0), "Karte scannen: mit dem Joystick fahren"
             self.halte_th = self.hand_th = None
             aus(self.app_info)
-        elif c == "orten":
+        elif c in ("orten", "rundum"):
             if self.mode not in (0, 4):
                 aus("Erst STOP, dann Standort pruefen.")
                 return
@@ -196,7 +197,9 @@ class Auto:
                 self.letzter_grund = "LiDAR liefert keine Daten"
                 return
             self.mode, self.mode_t, self.orten_winkel, self.orten_th = 7, time.monotonic(), 0.0, None
-            self.app_info = "Standort pruefen: dreht 3 mal auf der Stelle"
+            self.orten_scan = c == "rundum"
+            self.orten_ziel = 1.2 if self.orten_scan else 3.0
+            self.app_info = "Umgebung scannen: dreht 1 mal" if self.orten_scan else "Standort pruefen: dreht 3 mal auf der Stelle"
             aus(self.app_info)
         elif c == "flaggen":
             if self.mode not in (0, 4):
@@ -235,6 +238,7 @@ class Auto:
         self.app_info = ""
         self.hw.motoren(0, 0)
         self.pwm = (0.0, 0.0)
+        self.pwm_alt = (0.0, 0.0)
         self.hw.led(False)
         self.letzter_grund = "STOP: " + why
         self.ausgabe("STOP: %s" % why)
@@ -280,7 +284,7 @@ class Auto:
             self.umdr_alt = self.lid.umdrehungen
             sa, sd = self.lid.letzter_scan
             z = self.ctl.zustand()
-            modus = {2: "wettbewerb", 5: "hand", 6: "flaggen", 7: "orten"}.get(self.mode, "bereit")
+            modus = {2: "wettbewerb", 5: "hand", 6: "flaggen", 7: "hand" if getattr(self, "orten_scan", False) else "orten"}.get(self.mode, "bereit")
             if modus == "wettbewerb":
                 hdg, odo = z["hdg"], z["odo"]
             elif modus in ("hand", "flaggen"):
@@ -399,6 +403,46 @@ class Auto:
         r = np.hypot(x + LIDAR_VOR_DREHPUNKT, y) - ECKE_RADIUS
         return (float(vo.min()) if len(vo) else 9.9, float(hi.min()) if len(hi) else 9.9, float(r.min()) if len(r) else 9.9)
 
+    def griff_regler(self, pl, pr, dt, jetzt):
+        """Gegen Durchrutschen (Teppich): 1. sanft anfahren (PWM steigt hoechstens RAMPE pro Sekunde, Bremsen sofort),
+        2. Rutschen erkennen: laut PWM muesste das Auto in 1 s mehr als 12 cm fahren, laut Karte (LiDAR) faehrt es
+        weniger als 35 % davon -> Kraft ueber U0 schrittweise bis 55 % zuruecknehmen, danach langsam wieder hoch."""
+        hw = self.ctl.hw
+        if not hasattr(self, "griff"):
+            self.griff, self.griff_hist, self.rutscht, self.pwm_alt = 1.0, [], False, (0.0, 0.0)
+        gp = getattr(self, "gem_pose", None)
+        if gp and jetzt - gp[2] < 0.5:
+            if not self.griff_hist or jetzt - self.griff_hist[-1][0] > 0.1:
+                self.griff_hist.append((jetzt, self.odo_modell, gp[0], gp[1]))
+            while self.griff_hist and jetzt - self.griff_hist[0][0] > 1.2:
+                self.griff_hist.pop(0)
+            if len(self.griff_hist) > 6 and jetzt - self.griff_hist[0][0] > 0.9:
+                t0, o0, x0, y0 = self.griff_hist[0]
+                soll, ist = abs(self.odo_modell - o0), math.hypot(gp[0] - x0, gp[1] - y0)
+                self.rutscht = soll > 0.12 and ist < 0.35 * soll
+                self.steckt = soll > 0.15 and ist < 0.04   # dreht durch und kommt gar nicht vom Fleck
+        else:
+            self.griff_hist, self.rutscht, self.steckt = [], False, False
+        self.griff = max(0.55, self.griff - 0.6 * dt) if self.rutscht else min(1.0, self.griff + 0.15 * dt)
+        if getattr(self, "steckt", False) and self.mode == 6 and jetzt > getattr(self, "befreien_bis", 0.0) + 2.0 \
+                and self.freiraum()[1] > 0.15:   # nur wenn hinten Platz ist
+            self.befreien_ab, self.befreien_bis, self.griff_hist = jetzt, jetzt + 1.2, []
+            aus("Rutscht: Auto befreit sich (kurz zurueck)")
+        if jetzt < getattr(self, "befreien_bis", 0.0):
+            p = 0.0 if jetzt - self.befreien_ab < 0.3 else -(hw.u0 + 0.25)   # 0,3 s Pause, dann 0,9 s zurueck
+            self.pwm_alt = (p, p)
+            return p, p
+
+        def anpassen(p, alt):
+            if p != 0.0 and abs(p) > hw.u0:
+                p = (1 if p > 0 else -1) * (hw.u0 + (abs(p) - hw.u0) * self.griff)
+            if p == 0.0 or abs(p) < abs(alt) and p * alt >= 0:   # anhalten / langsamer: sofort
+                return p
+            return alt + max(-RAMPE * dt, min(RAMPE * dt, p - alt))
+        pl, pr = anpassen(pl, self.pwm_alt[0]), anpassen(pr, self.pwm_alt[1])
+        self.pwm_alt = (pl, pr)
+        return pl, pr
+
     def modell_weg(self, pl, pr, dt):
         """Weg aus der PWM schaetzen (wie der Regler: Tempo = (PWM - U0) * KV), mit Vorzeichen."""
         hw = self.ctl.hw
@@ -443,22 +487,23 @@ class Auto:
                     m = self.zur_steuerung.get_nowait()
                     if m[0] == "pose":
                         th = m[1]
+                        self.gem_pose = (m[3], m[4], m[2])
             except queue.Empty:
                 pass
             if th is not None:
                 self.hand_th = th
-            if abs(self.joy[1]) < 0.12 and abs(v) > 0.03 and getattr(self, "hand_th", None) is not None:
+            if abs(self.joy[1]) < 0.03 and abs(v) > 0.03 and getattr(self, "hand_th", None) is not None:
                 if getattr(self, "halte_th", None) is None:
                     self.halte_th = self.hand_th
                 fehl = (self.halte_th - self.hand_th + math.pi) % (2 * math.pi) - math.pi
-                w = max(-0.35, min(0.35, 2.5 * fehl)) * (1 if v > 0 else -1)
+                w = max(-0.25, min(0.25, 2.0 * fehl)) * (1 if v > 0 else -1)
             else:
                 self.halte_th = None
             L, R = v - w * hw.handDreh, v + w * hw.handDreh
             m = max(1.0, abs(L), abs(R))
             def pwm(x):
                 x /= m
-                return 0.0 if abs(x) < 0.05 else (1 if x > 0 else -1) * (hw.u0 + abs(x) * (hw.handPwmMax - hw.u0))
+                return 0.0 if abs(x) < 0.02 else (1 if x > 0 else -1) * (hw.u0 + abs(x) * (hw.handPwmMax - hw.u0))
             pl, pr = pwm(L), pwm(R)
         elif self.mode == 7:   # Standort pruefen: 3 Umdrehungen auf der Stelle, die Karte ortet dabei mit
             try:
@@ -473,15 +518,16 @@ class Auto:
             except queue.Empty:
                 pass
             umdr = self.orten_winkel / (2 * math.pi)
-            if umdr >= 3.0:
-                self.stop("Standort geprueft (3 Umdrehungen)")
+            if umdr >= self.orten_ziel:
+                self.stop("Umgebung gescannt" if self.orten_scan else "Standort geprueft (3 Umdrehungen)")
                 return
             if jetzt - self.mode_t > 60.0:
                 self.stop("Standort pruefen: nach 60 s abgebrochen (dreht das Auto? NAV_DREH_PWM)")
                 return
             p = hw.navDrehPwm
             pl, pr = -p, p
-            self.app_info = "Standort pruefen: %.1f von 3 Umdrehungen" % umdr
+            self.app_info = ("Umgebung scannen: %.0f %%" % (umdr / self.orten_ziel * 100)) if self.orten_scan \
+                else "Standort pruefen: %.1f von 3 Umdrehungen" % umdr
         else:                # Flaggen abfahren
             try:
                 while True:
@@ -494,6 +540,7 @@ class Auto:
                 pl, pr, self.app_info = 0.0, 0.0, "wartet auf die Ortung in der Karte"
             else:
                 _, pose, pfad, idx, n, _ = self.nav
+                self.gem_pose = (pose[0], pose[1], self.nav[5])
                 if n == 0:
                     self.stop("Keine Flaggen gesetzt")
                     return
@@ -507,6 +554,8 @@ class Auto:
                     pl, pr, info = navi.folgen(pose, pfad, {"u0": hw.u0, "kV": hw.kV, "tempo": self.nav_tempo,
                                                            "dreh_pwm": hw.navDrehPwm, "stop": hw.stopAbstand}, frei)
                 self.app_info = "Flagge %d von %d: %s" % (idx + 1, n, info)
+        if self.mode in (5, 6):
+            pl, pr = self.griff_regler(pl, pr, dt, jetzt)
         self.hw.motoren(pl, pr)
         self.pwm = (pl, pr)
         self.modell_weg(pl, pr, dt)

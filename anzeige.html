@@ -75,7 +75,7 @@
 <nav class="unten">
   <button class="stop gross" data-name="STOP">STOP</button>
   <div class="tabs" role="tablist">
-    <button id="t-wett" class="an" data-name="Reiter Wettbewerb"><span class="ic">🏁</span>Wettbewerb</button><button id="t-hand" data-name="Reiter Karte"><span class="ic">🕹️</span>Karte scannen</button><button id="t-flag" data-name="Reiter Flaggen"><span class="ic">🚩</span>Flaggen</button>
+    <button id="t-hand" class="an" data-name="Reiter Karte"><span class="ic">🕹️</span>Karte scannen</button><button id="t-flag" data-name="Reiter Flaggen"><span class="ic">🚩</span>Flaggen</button><button id="t-wett" data-name="Reiter Update"><span class="ic">⚙️</span>Update</button>
   </div>
 </nav>
 <main>
@@ -88,14 +88,14 @@
     <div id="meldung" aria-live="polite"></div>
 
     <!-- Wettbewerb -->
-    <div class="box" id="p-wett">
-      <div class="reihe2"><button id="go" class="gruen" style="font-size:20px">▶ Start</button><button id="mot" class="blau" data-name="Motortest">Motortest</button></div>
+    <div class="box" id="p-wett" hidden>
+      <div hidden><button id="go"></button><button id="mot"></button></div>
       <details class="hilfe"><summary>ⓘ Hilfe</summary>Fährt den Parcours mit dem getesteten Regler (wie ESP32 v4). Die Karte wird dabei neu aufgezeichnet. Motortest: Auto aufbocken, zweimal tippen.</details>
     </div>
 
     <!-- Karte scannen -->
-    <div class="box" id="p-hand" hidden>
-      <button id="hand" class="gruen" style="font-size:18px">🕹️ Von Hand fahren</button>
+    <div class="box" id="p-hand">
+      <div class="reihe2"><button id="hand" class="gruen" style="font-size:18px">🕹️ Von Hand fahren</button><button id="rundum" class="blau" data-name="Umgebung scannen">🔄 Umgebung scannen</button></div>
       <div class="joy" id="joy" aria-label="Joystick"><span style="top:6px;left:50%;transform:translateX(-50%)">vor</span><span style="bottom:6px;left:50%;transform:translateX(-50%)">zurück</span><span style="left:8px;top:50%;transform:translateY(-50%)">links</span><span style="right:8px;top:50%;transform:translateY(-50%)">rechts</span><i id="knopf"></i></div>
       <label class="sl"><span>Tempo</span><b id="tempoV">60 %</b><input type="range" id="tempo" min="20" max="100" step="5" value="60"></label>
       <label class="sl"><span>Geradeauslauf (zieht nach links → nach rechts schieben)</span><b id="trimV">–</b><input type="range" id="trim" min="-30" max="30" step="1" value="10"></label>
@@ -105,7 +105,7 @@
 
     <!-- Flaggen -->
     <div class="box" id="p-flag" hidden>
-      <div class="reihe2"><button id="m-flagge" class="an">Tippen = Flagge</button><button id="m-standort">Tippen = Standort</button></div>
+      <div class="reihe"><button id="m-flagge" class="an">🚩 Flagge setzen</button><button id="m-punkt">📍 Zu Punkt fahren</button><button id="m-standort">📌 Standort</button></div>
       <div class="reihe"><button id="f-weg">Letzte weg</button><button id="f-alle">Alle weg</button><button id="f-speichern" class="blau">Speichern</button></div>
       <button id="abfahren" class="gruen" style="font-size:18px">🚩 Flaggen abfahren</button>
       <label class="sl"><span>Tempo beim Abfahren</span><b id="navV">–</b><input type="range" id="navtempo" min="0.1" max="1.0" step="0.05" value="0.35"></label>
@@ -132,7 +132,8 @@
     <details class="box" id="sys">
       <summary><b>System: Update, Neustart, WLAN</b></summary>
       <div class="klein" id="version">Version: –</div>
-      <div class="reihe2"><button id="s-update" class="blau" data-name="Update">Update holen + Neustart</button><button id="s-neustart" data-name="Neustart">Pi neu starten</button></div>
+      <button id="mot2" class="blau" data-name="Motortest">Motortest (aufbocken!)</button>
+      <div class="reihe2"><button id="s-update" class="blau" data-name="Update" style="font-size:18px">Update holen + Neustart</button><button id="s-neustart" data-name="Neustart">Pi neu starten</button></div>
       <div class="klein">Update holt die neuste Version von GitHub (Pi braucht Internet über den Hotspot) und startet den Pi neu, wenn es etwas Neues gab. Nur im Stand.</div>
       <b style="font-size:14px">WLAN hinzufügen</b>
       <input id="w-ssid" placeholder="WLAN-Name (genau wie am Handy)" autocomplete="off" autocapitalize="off" style="font:16px system-ui;padding:10px;border-radius:8px;border:1px solid #3a434f;background:var(--fl2);color:var(--tx)">
@@ -146,7 +147,7 @@
 <script>
 const $ = (id) => document.getElementById(id);
 const c = $('c'), g = c.getContext('2d');
-let S = {}, K = null, D = null, kimg = null, zoom = null, auto = true, reiter = 'wett', tippModus = 'flagge', standortA = null;
+let S = {}, K = null, D = null, kimg = null, zoom = null, auto = true, reiter = 'hand', tippModus = 'flagge', standortA = null;
 
 // ---- Rueckmeldung: jeder Knopf blinkt, und es kommt eine Meldung, ob der Befehl beim Pi angekommen ist ----
 let knopfText = '';
@@ -176,6 +177,11 @@ const zweimal = (id, text, f) => { const b = $(id); b.onclick = () => {
   if (b.dataset.ok) { delete b.dataset.ok; b.textContent = text; f(); }
   else { b.dataset.ok = 1; b.textContent = 'Sicher? Nochmals'; setTimeout(() => { delete b.dataset.ok; b.textContent = text; }, 4000); } }; };
 zweimal('s-update', 'Update holen + Neustart', () => sys('update'));
+$('s-update').addEventListener('click', () => { if ($('s-update').dataset.ok) $('s-update').textContent = 'Wirklich Update durchführen? Nochmals drücken'; });
+$('p-wett').appendChild($('sys')); $('sys').open = true; $('sys').querySelector('summary').hidden = true;
+$('p-wett').querySelector('.hilfe').hidden = true;
+const versionHolen = async () => { try { const r = await fetch('/system/version', { method: 'POST' }); $('version').textContent = 'Version: ' + await r.text(); } catch (e) {} };
+$('t-wett').addEventListener('click', versionHolen);
 zweimal('s-neustart', 'Pi neu starten', () => sys('neustart'));
 $('w-add').onclick = () => sys('wlan', '?ssid=' + encodeURIComponent($('w-ssid').value) + '&pw=' + encodeURIComponent($('w-pw').value));
 $('w-liste').onclick = () => sys('wlan_liste');
@@ -207,8 +213,12 @@ for (const [id, r] of [['t-wett', 'wett'], ['t-hand', 'hand'], ['t-flag', 'flag'
   }
   reiter = r; for (const x of ['wett', 'hand', 'flag']) { $('p-' + x).hidden = x !== r; $('t-' + x).classList.toggle('an', x === r); }
 };
-$('m-flagge').onclick = () => { tippModus = 'flagge'; standortA = null; $('m-flagge').classList.add('an'); $('m-standort').classList.remove('an'); };
-$('m-standort').onclick = () => { tippModus = 'standort'; standortA = null; $('m-standort').classList.add('an'); $('m-flagge').classList.remove('an'); $('meldung').textContent = 'Tippe auf die Stelle, wo das Auto steht.'; };
+const tippWahl = (m, txt) => { tippModus = m; standortA = null; for (const k of ['flagge', 'punkt', 'standort']) $('m-' + k).classList.toggle('an', k === m); if (txt) $('meldung').textContent = txt; };
+$('m-flagge').onclick = () => tippWahl('flagge', 'Auf die Karte tippen: nächste Flagge.');
+$('m-punkt').onclick = () => tippWahl('punkt', 'Auf die Karte tippen: das Auto fährt direkt dorthin.');
+$('m-standort').onclick = () => tippWahl('standort', 'Tippe auf die Stelle, wo das Auto steht.');
+$('rundum').onclick = () => befehl('rundum');
+$('mot2').onclick = () => { const b = $('mot2'); if (b.dataset.ok) { delete b.dataset.ok; b.textContent = 'Motortest (aufbocken!)'; befehl('mot'); } else { b.dataset.ok = 1; b.textContent = 'Aufgebockt? Nochmals'; setTimeout(() => { delete b.dataset.ok; b.textContent = 'Motortest (aufbocken!)'; }, 4000); } };
 $('tempo').oninput = () => { $('tempoV').textContent = $('tempo').value + ' %'; };
 
 // ---- Joystick ----
@@ -286,6 +296,7 @@ c.addEventListener('click', (e) => {
   if (reiter !== 'flag') { gezogen = false; return; }
   const [x, y] = welt(e);
   if (gezogen) { gezogen = false; return; }
+  if (tippModus === 'punkt') { knopfText = 'Fahre zum Punkt'; post(`/ziel?x=${x.toFixed(2)}&y=${y.toFixed(2)}`).then(() => post('/befehl/flaggen', true)); return; }
   if (tippModus === 'flagge') post(`/flagge?x=${x.toFixed(2)}&y=${y.toFixed(2)}`);
   else if (!standortA) { standortA = [x, y]; $('meldung').textContent = 'Jetzt in die Richtung tippen, in die das Auto schaut.'; zeichnen(); }
   else { const th = Math.atan2(y - standortA[1], x - standortA[0]); knopfText = 'Standort gesetzt, Auto dreht 3 mal zum Prüfen';

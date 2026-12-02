@@ -312,7 +312,7 @@ def _handler(z, befehle, intern):
                     return self._system(u.path.split("/system/", 1)[1], q)
                 if u.path.startswith("/befehl/"):
                     c = u.path.split("/befehl/", 1)[1].strip().lower()
-                    if c in ("go", "stop", "mot", "s", "hand", "flaggen", "orten"):
+                    if c in ("go", "stop", "mot", "s", "hand", "flaggen", "orten", "rundum"):
                         befehle.put(c)                        # an das Hauptprogramm (Motoren)
                         return self._send(200, "text/plain", b"ok")
                     if c in ("karte_neu", "karte_speichern", "karte_laden", "flagge_weg", "flaggen_weg"):
@@ -329,6 +329,9 @@ def _handler(z, befehle, intern):
                     return self._send(200, "text/plain", b"ok")
                 if u.path == "/flagge":
                     intern.put(("flagge", float(q["x"]), float(q["y"])))
+                    return self._send(200, "text/plain", b"ok")
+                if u.path == "/ziel":                         # einmal zu diesem Punkt fahren (Flaggen bleiben)
+                    intern.put(("ziel", float(q["x"]), float(q["y"])))
                     return self._send(200, "text/plain", b"ok")
                 if u.path == "/flagge_setzen":                # Flagge mit dem Finger verschoben
                     intern.put(("flagge_setzen", int(q["i"]), float(q["x"]), float(q["y"])))
@@ -456,6 +459,9 @@ def prozess(eingang, befehle, lidar_x, port_web=8080, zur_steuerung=None, flagge
                 melde("Noch keine Karte gespeichert.")
         elif c == "flagge":
             slam.flaggen.append((m[1], m[2])); melde("Flagge %d gesetzt." % len(slam.flaggen))
+        elif c == "ziel":
+            nav["ziele"] = [(m[1], m[2])]; nav["plan_idx"] = -1
+            melde("Fahre zum Punkt %.1f / %.1f m." % (m[1], m[2]))
         elif c == "flagge_setzen":
             if 0 <= m[1] < len(slam.flaggen):
                 slam.flaggen[m[1]] = (m[2], m[3]); nav["plan_idx"] = -1   # neu planen
@@ -476,10 +482,10 @@ def prozess(eingang, befehle, lidar_x, port_web=8080, zur_steuerung=None, flagge
     def navigation():
         if not nav["aktiv"]:
             return
-        fl = slam.flaggen
+        fl = nav.get("ziele") or slam.flaggen
         x, y = float(slam.pose[0]), float(slam.pose[1])
         while nav["idx"] < len(fl) and math.hypot(fl[nav["idx"]][0] - x, fl[nav["idx"]][1] - y) < flagge_radius:
-            melde("Flagge %d erreicht." % (nav["idx"] + 1))
+            melde("Punkt erreicht." if nav.get("ziele") else "Flagge %d erreicht." % (nav["idx"] + 1))
             nav["idx"] += 1
         jetzt = time.monotonic()
         if nav["idx"] < len(fl) and (nav["plan_idx"] != nav["idx"] or jetzt - nav["t_plan"] > 3.0 or not nav["pfad"]):
@@ -524,11 +530,15 @@ def prozess(eingang, befehle, lidar_x, port_web=8080, zur_steuerung=None, flagge
             slam.reset()
         elif art == "nav":
             nav.update(aktiv=m[1], idx=0, pfad=[], plan_idx=-1)
+            if not m[1]:
+                nav["ziele"] = None
             with z.lock:
                 z.nav_pfad, z.nav_idx = [], (0 if m[1] else -1)
         elif art == "orten_fertig":
             g = slam.guete
-            if "geprueft" in m[1]:
+            if "gescannt" in m[1]:
+                melde("Umgebung gescannt (%d Scans)." % slam.scans)
+            elif "geprueft" in m[1]:
                 melde("Standort geprueft: Passung %d %%. %s" % (g * 100, "Gut, Flaggen koennen abgefahren werden." if g >= 0.5
                       else "Schlecht: Standort stimmt wohl nicht, nochmals setzen (Stelle und Richtung)."))
             else:
@@ -559,7 +569,7 @@ def prozess(eingang, befehle, lidar_x, port_web=8080, zur_steuerung=None, flagge
             navigation()
             if modus in ("orten", "hand") and zur_steuerung is not None:
                 try:
-                    zur_steuerung.put_nowait(("pose", float(slam.pose[2]), time.monotonic()))
+                    zur_steuerung.put_nowait(("pose", float(slam.pose[2]), time.monotonic(), float(slam.pose[0]), float(slam.pose[1])))
                 except queue.Full:
                     pass
             jetzt = time.monotonic()
