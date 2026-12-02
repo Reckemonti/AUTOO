@@ -11,10 +11,13 @@ import math
 import numpy as np
 
 ZELLE = 0.10          # m, Planungsraster
+SPUR = 0.13           # m, Abstand der Raeder links-rechts (Autobreite 132 mm)
+_dreht = False        # Wegverfolgung dreht gerade auf der Stelle (Hysterese)
 # Auto ab Bezugspunkt: vorne 0,12 m, hinten 0,125 m, seitlich 0,066 m (LiDAR 0,065 m vor dem Bezugspunkt, Masse Nico
 # 02.12.2026) -> weiteste Ecke 0,141 m. Schutzzone = Ecke + 1 cm (dreht das Auto, ueberstreicht es diesen Kreis).
 AUTO_RADIUS = 0.151   # m, Waende werden so weit verbreitert
 NAH = 0.45            # m, naeher an einer Wand kostet extra
+GLATT_RESERVE = 0.06  # m: eine Abkuerzung (gerade Linie) muss so viel mehr Abstand zur Wand haben als die Schutzzone
 UNBEKANNT_KOSTEN = 6.0   # unbekannte Zelle kostet so viel mehr wie freie (Weg bleibt lieber im Bekannten)
 
 
@@ -50,6 +53,7 @@ def raster(slam):
     kosten = np.where(nah, 3.0, 1.0) + np.where(frei, 0.0, UNBEKANNT_KOSTEN)
     x0 = (j0 - slam.cx) * slam.res
     y0 = (i0 - slam.cy) * slam.res
+    raster.glatt_frei = ~_verbreitern(belegt, (AUTO_RADIUS + GLATT_RESERVE) / ZELLE) & frei   # fuer Abkuerzungen
     return sperre, kosten, x0, y0
 
 
@@ -120,8 +124,45 @@ def planen(slam, start_xy, ziel_xy, max_knoten=250000):
     while zellen[-1] != (si, sj):
         zellen.append(vor[zellen[-1]])
     zellen.reverse()
+    zellen = _glaetten(zellen, raster.glatt_frei)
     pfad = [(x0 + (b + 0.5) * ZELLE, y0 + (a + 0.5) * ZELLE) for a, b in zellen]
-    return pfad[::3] + ([pfad[-1]] if (len(pfad) - 1) % 3 else [])
+    return _verdichten(pfad, 0.10)
+
+
+def _glaetten(zellen, ok):
+    """Gitterweg (Treppen, 45-Grad-Knicke) zu wenigen geraden Stuecken: von jedem Punkt so weit wie moeglich geradeaus,
+    solange die Linie nur durch sicher freie Zellen (Schutzzone + Reserve) oder den urspruenglichen Weg geht."""
+    if len(zellen) < 3:
+        return zellen
+    eigen = set(zellen)
+    h, w = ok.shape
+
+    def sicht(p, q):
+        n = int(max(abs(q[0] - p[0]), abs(q[1] - p[1])) * 2) + 1
+        for k in range(n + 1):
+            a = int(round(p[0] + (q[0] - p[0]) * k / n))
+            b = int(round(p[1] + (q[1] - p[1]) * k / n))
+            if (a, b) not in eigen and not (0 <= a < h and 0 <= b < w and ok[a, b]):
+                return False
+        return True
+
+    aus, i = [zellen[0]], 0
+    while i < len(zellen) - 1:
+        j = len(zellen) - 1
+        while j > i + 1 and not sicht(zellen[i], zellen[j]):
+            j -= 1
+        aus.append(zellen[j])
+        i = j
+    return aus
+
+
+def _verdichten(pfad, abstand):
+    """Punkte alle `abstand` m auf den geraden Stuecken (fuer die Wegverfolgung)."""
+    aus = [pfad[0]]
+    for (xa, ya), (xb, yb) in zip(pfad, pfad[1:]):
+        n = max(1, int(math.hypot(xb - xa, yb - ya) / abstand))
+        aus += [(xa + (xb - xa) * k / n, ya + (yb - ya) * k / n) for k in range(1, n + 1)]
+    return aus
 
 
 def folgen(pose, pfad, einst, vorne_frei):
@@ -143,14 +184,22 @@ def folgen(pose, pfad, einst, vorne_frei):
     rest = float(np.hypot(P[-1, 0] - x, P[-1, 1] - y))
     fehler = math.atan2(ziel[1] - y, ziel[0] - x) - th
     fehler = (fehler + math.pi) % (2 * math.pi) - math.pi
-    if abs(fehler) > math.radians(40):   # auf der Stelle drehen
-        p = einst["dreh_pwm"] * (1 if fehler > 0 else -1)
+    # Auf der Stelle drehen ab 55 Grad, weiterfahren erst unter 20 Grad (sonst wechselt es dauernd: ruckelt)
+    global _dreht
+    if abs(fehler) > math.radians(55) or (_dreht and abs(fehler) > math.radians(20)):
+        _dreht = True
+        p = einst["dreh_pwm"] * (0.75 if abs(fehler) < math.radians(45) else 1.0) * (1 if fehler > 0 else -1)
         return -p, p, "dreht zum Weg (%.0f Grad)" % math.degrees(fehler)
+    _dreht = False
     if 0 < vorne_frei < einst["stop"]:
         return 0.0, 0.0, "Hindernis vorne (%.2f m), wartet" % vorne_frei
     tempo = einst["tempo"] * min(1.0, 0.4 + rest / 1.0)   # vor der Flagge langsamer
+    tempo *= max(0.45, 1.0 - abs(fehler) / math.radians(70))   # in Kurven langsamer
     if 0 < vorne_frei < einst["stop"] + 0.5:                # vor Hindernissen langsamer
         tempo *= max(0.3, (vorne_frei - einst["stop"]) / 0.5)
-    basis = einst["u0"] + tempo / einst["kV"]
-    lenk = max(-0.30, min(0.30, 0.9 * fehler))
-    return basis - lenk, basis + lenk, "faehrt zur Flagge (noch %.1f m)" % rest
+    # Pure Pursuit: Kreisbogen zum Zielpunkt, Kruemmung k = 2 sin(fehler) / Abstand; Raeder innen/aussen mit v -+ w*Spur/2
+    ld = max(0.2, float(math.hypot(ziel[0] - x, ziel[1] - y)))
+    k = max(-6.0, min(6.0, 2.0 * math.sin(fehler) / ld))
+    vl, vr = tempo * (1 - k * SPUR / 2), tempo * (1 + k * SPUR / 2)
+    pwm = lambda v: 0.0 if abs(v) < 0.01 else (1 if v > 0 else -1) * (einst["u0"] + abs(v) / einst["kV"])
+    return pwm(vl), pwm(vr), "faehrt zur Flagge (noch %.1f m)" % rest

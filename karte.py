@@ -472,7 +472,7 @@ def prozess(eingang, befehle, lidar_x, port_web=8080, zur_steuerung=None, flagge
             melde("Flagge %d erreicht." % (nav["idx"] + 1))
             nav["idx"] += 1
         jetzt = time.monotonic()
-        if nav["idx"] < len(fl) and (nav["plan_idx"] != nav["idx"] or jetzt - nav["t_plan"] > 1.0):
+        if nav["idx"] < len(fl) and (nav["plan_idx"] != nav["idx"] or jetzt - nav["t_plan"] > 3.0 or not nav["pfad"]):
             from navi import planen
             p = planen(slam, (x, y), fl[nav["idx"]])
             nav["t_plan"], nav["plan_idx"] = jetzt, nav["idx"]
