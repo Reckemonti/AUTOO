@@ -318,6 +318,9 @@ def _handler(z, befehle, intern):
                     if c in ("karte_neu", "karte_speichern", "karte_laden", "flagge_weg", "flaggen_weg"):
                         intern.put((c,))                      # an die Karte
                         return self._send(200, "text/plain", b"ok")
+                if u.path == "/navtempo":                     # Tempo Flaggen-Abfahren (m/s)
+                    befehle.put(("navtempo", float(q.get("v", 0.35))))
+                    return self._send(200, "text/plain", b"ok")
                 if u.path == "/trim":                         # Geradeauslauf -0.4..0.4
                     befehle.put(("trim", float(q.get("t", 0))))
                     return self._send(200, "text/plain", b"ok")
@@ -326,6 +329,9 @@ def _handler(z, befehle, intern):
                     return self._send(200, "text/plain", b"ok")
                 if u.path == "/flagge":
                     intern.put(("flagge", float(q["x"]), float(q["y"])))
+                    return self._send(200, "text/plain", b"ok")
+                if u.path == "/flagge_setzen":                # Flagge mit dem Finger verschoben
+                    intern.put(("flagge_setzen", int(q["i"]), float(q["x"]), float(q["y"])))
                     return self._send(200, "text/plain", b"ok")
                 if u.path == "/standort":
                     intern.put(("standort", float(q["x"]), float(q["y"]), float(q["th"])))
@@ -450,6 +456,10 @@ def prozess(eingang, befehle, lidar_x, port_web=8080, zur_steuerung=None, flagge
                 melde("Noch keine Karte gespeichert.")
         elif c == "flagge":
             slam.flaggen.append((m[1], m[2])); melde("Flagge %d gesetzt." % len(slam.flaggen))
+        elif c == "flagge_setzen":
+            if 0 <= m[1] < len(slam.flaggen):
+                slam.flaggen[m[1]] = (m[2], m[3]); nav["plan_idx"] = -1   # neu planen
+                melde("Flagge %d verschoben." % (m[1] + 1))
         elif c == "flagge_weg":
             if slam.flaggen:
                 slam.flaggen.pop()

@@ -39,6 +39,21 @@
   label.sl { display:grid; grid-template-columns:1fr auto; gap:4px 8px; font-size:14px; }
   label.sl input { grid-column:1 / -1; width:100%; }
   [hidden] { display:none !important; }
+  body { padding-bottom:calc(150px + env(safe-area-inset-bottom, 0px)); }
+  header { position:sticky; top:0; z-index:10; }
+  .pille { font:600 12px system-ui; padding:3px 9px; border-radius:12px; background:var(--fl2); color:var(--mu); }
+  .pille.gut { background:#1b5e20; color:#c8e6c9; } .pille.schlecht { background:#7f1d1d; color:#fecaca; } .pille.aktiv { background:var(--ak); color:#1b1206; }
+  #kopfinfo { width:100%; font:600 14px system-ui; color:var(--ge); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  nav.unten { position:fixed; left:0; right:0; bottom:0; z-index:15; background:var(--fl); box-shadow:0 -4px 14px #0007;
+              padding:8px max(12px, env(safe-area-inset-right, 0px)) calc(8px + env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px));
+              display:grid; gap:8px; }
+  nav.unten .stop.gross { width:100%; font-size:22px; padding:14px; letter-spacing:.08em; }
+  nav.unten .tabs { display:flex; gap:6px; }
+  nav.unten .tabs button { flex:1; display:grid; justify-items:center; gap:2px; padding:6px 4px; font:600 12px system-ui; border-radius:12px; background:transparent; color:var(--mu); }
+  nav.unten .tabs button .ic { font-size:20px; line-height:1; }
+  nav.unten .tabs button.an { background:var(--fl2); color:var(--ak); }
+  .hilfe summary { color:var(--mu); font-size:13px; cursor:pointer; } .hilfe { font-size:13px; color:var(--mu); }
+  .hint { font-size:13px; color:var(--mu); text-align:center; }
   button { transition:transform .08s, filter .08s; }
   button:active { transform:scale(.95); filter:brightness(1.35); }
   button.blink { animation:blink .45s; }
@@ -52,46 +67,55 @@
 <body>
 <header>
   <b>Auto 2026</b>
-  <div class="tabs" role="tablist">
-    <button id="t-wett" class="an">Wettbewerb</button><button id="t-hand">Karte scannen</button><button id="t-flag">Flaggen</button>
-  </div>
+  <span class="pille" id="p-lidar">LiDAR –</span>
+  <span class="pille" id="p-modus">–</span>
   <span id="verb">verbinde …</span>
+  <div id="kopfinfo">–</div>
 </header>
+<nav class="unten">
+  <button class="stop gross" data-name="STOP">STOP</button>
+  <div class="tabs" role="tablist">
+    <button id="t-wett" class="an" data-name="Reiter Wettbewerb"><span class="ic">🏁</span>Wettbewerb</button><button id="t-hand" data-name="Reiter Karte"><span class="ic">🕹️</span>Karte scannen</button><button id="t-flag" data-name="Reiter Flaggen"><span class="ic">🚩</span>Flaggen</button>
+  </div>
+</nav>
 <main>
   <div>
     <canvas id="c" class="karte" width="900" height="900"></canvas>
     <div class="zoomleiste"><button id="z-plus" data-name="Zoom +">＋</button><button id="z-minus" data-name="Zoom −">−</button><button id="z-auto" data-name="Alles zeigen">Alles zeigen</button><button id="z-auto2" data-name="Auto zeigen">Auto zeigen</button></div>
-    <div class="klein">Grünes Rechteck = Auto in echter Grösse (roter Punkt = LiDAR, weisser Pfeil = vorne), gestrichelter Kreis = Schutzzone (1 cm um die Ecken, auch beim Drehen). Schwarz = Wand, weiss = frei, grau = unbekannt, rot = LiDAR jetzt, blau = gefahrener Weg, gelb = geplanter Weg, orange Fähnchen = Flaggen. Ziehen = verschieben, zwei Finger / Mausrad / ＋ − = zoomen, Doppeltipp = alles zeigen.</div>
+    <details class="hilfe"><summary>ⓘ Was zeigt die Karte?</summary>Grünes Rechteck = Auto in echter Grösse (roter Punkt = LiDAR, weisser Pfeil = vorne), gestrichelter Kreis = Schutzzone (1 cm um die Ecken, auch beim Drehen). Schwarz = Wand, weiss = frei, grau = unbekannt, rot = LiDAR jetzt, blau = gefahrener Weg, gelb = geplanter Weg, orange Fähnchen = Flaggen. Ziehen = verschieben, zwei Finger / Mausrad / ＋ − = zoomen, Doppeltipp = alles zeigen.</details>
   </div>
   <div style="display:grid; gap:12px; align-content:start">
     <div id="meldung" aria-live="polite"></div>
 
     <!-- Wettbewerb -->
     <div class="box" id="p-wett">
-      <div class="reihe"><button id="go" class="gruen">Start</button><button class="stop">STOP</button><button id="mot" class="blau" data-name="Motortest">Motortest</button></div>
-      <div class="klein">Fährt den Parcours mit dem getesteten Regler (wie ESP32 v4). Die Karte wird dabei neu aufgezeichnet.</div>
+      <div class="reihe2"><button id="go" class="gruen" style="font-size:20px">▶ Start</button><button id="mot" class="blau" data-name="Motortest">Motortest</button></div>
+      <details class="hilfe"><summary>ⓘ Hilfe</summary>Fährt den Parcours mit dem getesteten Regler (wie ESP32 v4). Die Karte wird dabei neu aufgezeichnet. Motortest: Auto aufbocken, zweimal tippen.</details>
     </div>
 
     <!-- Karte scannen -->
     <div class="box" id="p-hand" hidden>
-      <div class="reihe2"><button id="hand" class="gruen">Von Hand fahren</button><button class="stop">STOP</button></div>
+      <button id="hand" class="gruen" style="font-size:18px">🕹️ Von Hand fahren</button>
       <div class="joy" id="joy" aria-label="Joystick"><span style="top:6px;left:50%;transform:translateX(-50%)">vor</span><span style="bottom:6px;left:50%;transform:translateX(-50%)">zurück</span><span style="left:8px;top:50%;transform:translateY(-50%)">links</span><span style="right:8px;top:50%;transform:translateY(-50%)">rechts</span><i id="knopf"></i></div>
       <label class="sl"><span>Tempo</span><b id="tempoV">60 %</b><input type="range" id="tempo" min="20" max="100" step="5" value="60"></label>
       <label class="sl"><span>Geradeauslauf (zieht nach links → nach rechts schieben)</span><b id="trimV">–</b><input type="range" id="trim" min="-30" max="30" step="1" value="10"></label>
       <div class="reihe"><button id="k-neu">Neue Karte</button><button id="k-speichern" class="blau">Speichern</button><button id="k-laden">Laden</button></div>
-      <div class="klein">«Von Hand fahren» drücken, dann mit dem Joystick langsam durch alle Räume fahren. Loslassen = Auto hält. Vor Hindernissen näher als 30 cm fährt es nicht weiter vorwärts. Am Schluss «Speichern»: die Karte wird beim nächsten Einschalten automatisch geladen. Neue Karte = das Auto steht jetzt am Startpunkt.</div>
+      <details class="hilfe"><summary>ⓘ Hilfe</summary>«Von Hand fahren» drücken, dann mit dem Joystick langsam durch alle Räume fahren. Loslassen = Auto hält. Vor Hindernissen näher als 30 cm fährt es nicht weiter vorwärts. Am Schluss «Speichern»: die Karte wird beim nächsten Einschalten automatisch geladen. Neue Karte = das Auto steht jetzt am Startpunkt.</details>
     </div>
 
     <!-- Flaggen -->
     <div class="box" id="p-flag" hidden>
       <div class="reihe2"><button id="m-flagge" class="an">Tippen = Flagge</button><button id="m-standort">Tippen = Standort</button></div>
       <div class="reihe"><button id="f-weg">Letzte weg</button><button id="f-alle">Alle weg</button><button id="f-speichern" class="blau">Speichern</button></div>
-      <div class="reihe2"><button id="abfahren" class="gruen">Flaggen abfahren</button><button class="stop">STOP</button></div>
+      <button id="abfahren" class="gruen" style="font-size:18px">🚩 Flaggen abfahren</button>
+      <label class="sl"><span>Tempo beim Abfahren</span><b id="navV">–</b><input type="range" id="navtempo" min="0.1" max="1.0" step="0.05" value="0.35"></label>
+      <div class="reihe"><button id="nt-lang" data-name="Tempo langsam">🐢 Langsam</button><button id="nt-mittel" data-name="Tempo mittel">Mittel</button><button id="nt-schnell" data-name="Tempo schnell">🐇 Schnell</button></div>
       <div id="flagliste" class="klein"></div>
-      <div class="klein">Auf der Karte tippen setzt die nächste Flagge (Reihenfolge = Nummer). Standort: zuerst auf die Stelle tippen, wo das Auto steht, dann in die Richtung, in die es schaut. Beim Abfahren plant das Auto den Weg um die Wände herum und fährt nur, wo die Karte frei ist.</div>
+      <details class="hilfe"><summary>ⓘ Hilfe</summary>Auf der Karte tippen setzt die nächste Flagge (Flagge mit dem Finger ziehen = verschieben) (Reihenfolge = Nummer). Standort: zuerst auf die Stelle tippen, wo das Auto steht, dann in die Richtung, in die es schaut. Beim Abfahren plant das Auto den Weg um die Wände herum und fährt nur, wo die Karte frei ist.</details>
     </div>
 
-    <div class="box">
+    <details class="box" id="details">
+      <summary><b>Details</b> <span class="klein">(LiDAR, Abstände, PWM, Protokoll)</span></summary>
       <div id="info">–</div>
       <table>
         <tr><td>Modus</td><td id="modus">–</td></tr>
@@ -103,7 +127,7 @@
       </table>
       <div id="wechsel"></div>
       <div class="klein"><a href="/protokoll" target="_blank">Fahrtprotokoll</a> · <a href="/karte.pgm">Karte der letzten Fahrt (PGM)</a></div>
-    </div>
+    </details>
 
     <details class="box" id="sys">
       <summary><b>System: Update, Neustart, WLAN</b></summary>
@@ -162,6 +186,12 @@ $('z-auto2').onclick = () => { if (!D) return; const v = ansicht(), s2 = Math.ma
 let trimAktiv = 0;
 $('trim').oninput = () => { $('trimV').textContent = (+$('trim').value > 0 ? '+' : '') + $('trim').value + ' %'; trimAktiv = Date.now(); };
 $('trim').onchange = () => { knopfText = 'Geradeauslauf ' + $('trimV').textContent; post('/trim?t=' + (+$('trim').value / 100).toFixed(2)); };
+let navAktiv = 0;
+const navZeig = () => { $('navV').textContent = (+$('navtempo').value).toFixed(2) + ' m/s'; };
+const navSetz = (v) => { $('navtempo').value = v; navZeig(); navAktiv = Date.now(); post('/navtempo?v=' + (+v).toFixed(2)); };
+$('navtempo').oninput = () => { navZeig(); navAktiv = Date.now(); };
+$('navtempo').onchange = () => { knopfText = 'Tempo ' + $('navV').textContent; navSetz($('navtempo').value); };
+$('nt-lang').onclick = () => navSetz(0.2); $('nt-mittel').onclick = () => navSetz(0.4); $('nt-schnell').onclick = () => navSetz(1.0);
 $('mot').onclick = () => { if ($('mot').dataset.ok) { delete $('mot').dataset.ok; $('mot').textContent = 'Motortest'; befehl('mot'); } else { $('mot').dataset.ok = 1; $('mot').textContent = 'Aufgebockt? Nochmals'; setTimeout(() => { delete $('mot').dataset.ok; $('mot').textContent = 'Motortest'; }, 4000); } };
 $('hand').onclick = () => befehl('hand');
 $('k-neu').onclick = () => befehl('karte_neu');
@@ -272,17 +302,37 @@ function zoomUm(f, mx = c.width / 2, my = c.height / 2) {
 }
 // Verschieben: mit einem Finger / der Maus ziehen (ein kurzer Tipp setzt weiter Flagge bzw. Standort)
 const finger = new Map(); let zieh = null, gezogen = false;
+let flagZieh = null;   // {i, x, y}: Flagge wird mit dem Finger verschoben
+function flaggeBei(e) {
+  if (reiter !== 'flag' || !D || !D.flaggen) return -1;
+  const r = c.getBoundingClientRect(), k = c.width / r.width, v = ansicht();
+  const cx = (e.clientX - r.left) * k, cy = (e.clientY - r.top) * k;
+  let best = -1, bd = 34 * k;
+  D.flaggen.forEach((f, i) => { const d = Math.hypot(v.ox + f[0] * v.s - cx, v.oy - f[1] * v.s - cy); if (d < bd) { bd = d; best = i; } });
+  return best;
+}
+c.style.touchAction = 'none';
 c.addEventListener('pointerdown', (e) => {
   finger.set(e.pointerId, 1);
-  if (finger.size === 1) { zieh = [e.clientX, e.clientY]; gezogen = false; } else { zieh = null; gezogen = true; }
+  const fi = finger.size === 1 && tippModus === 'flagge' ? flaggeBei(e) : -1;
+  if (fi >= 0) { flagZieh = { i: fi, x: D.flaggen[fi][0], y: D.flaggen[fi][1] }; zieh = null; gezogen = false; return; }
+  if (finger.size === 1) { zieh = [e.clientX, e.clientY]; gezogen = false; } else { zieh = null; gezogen = true; flagZieh = null; }
 });
 c.addEventListener('pointermove', (e) => {
+  if (flagZieh) {
+    const [x, y] = welt(e); if (!gezogen && Math.hypot(x - flagZieh.x, y - flagZieh.y) * ansicht().s < 8) return;
+    gezogen = true; flagZieh.x = x; flagZieh.y = y; D.flaggen[flagZieh.i] = [x, y]; zeichnen(); return;
+  }
   if (!zieh || finger.size !== 1) return;
   const r = c.getBoundingClientRect(), k = c.width / r.width, dx = (e.clientX - zieh[0]) * k, dy = (e.clientY - zieh[1]) * k;
   if (!gezogen && Math.hypot(dx, dy) < 12 * k) return;
   gezogen = true; const v = ansicht(); zoom = { s: v.s, ox: v.ox + dx, oy: v.oy + dy }; auto = false; zieh = [e.clientX, e.clientY]; zeichnen();
 });
-for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) c.addEventListener(ev, (e) => { finger.delete(e.pointerId); if (!finger.size) zieh = null; });
+for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) c.addEventListener(ev, (e) => {
+  finger.delete(e.pointerId); if (!finger.size) zieh = null;
+  if (flagZieh && ev === 'pointerup' && gezogen) { knopfText = 'Flagge ' + (flagZieh.i + 1) + ' verschoben'; post(`/flagge_setzen?i=${flagZieh.i}&x=${flagZieh.x.toFixed(2)}&y=${flagZieh.y.toFixed(2)}`); }
+  if (ev !== 'pointerleave') flagZieh = null;
+});
 c.addEventListener('dblclick', () => { auto = true; zeichnen(); });
 let tp = null;
 c.addEventListener('touchstart', (e) => { if (e.touches.length === 2) tp = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY); });
@@ -300,9 +350,13 @@ async function holen() {
     D = await r.json();
     if (D.karte) { K = D.karte; kimg = kartenBild(K); }
     const s = D.status || {}; S = s;
+    if (s.nav_tempo !== undefined && Date.now() - navAktiv > 3000) { $('navtempo').value = s.nav_tempo; navZeig(); }
     if (s.trim !== undefined && Date.now() - trimAktiv > 3000) { const t = Math.round(s.trim * 100); $('trim').value = t; $('trimV').textContent = (t > 0 ? '+' : '') + t + ' %'; }
     $('verb').textContent = 'verbunden'; $('verb').style.color = '#81c995';
     $('info').textContent = s.info || '–';
+    $('kopfinfo').textContent = s.info || '–';
+    $('p-lidar').textContent = s.lidar_ok ? 'LiDAR ok' : 'LiDAR fehlt'; $('p-lidar').className = 'pille ' + (s.lidar_ok ? 'gut' : 'schlecht');
+    $('p-modus').textContent = s.modus || '–'; $('p-modus').className = 'pille' + (s.modus && s.modus !== 'bereit' ? ' aktiv' : '');
     if (D.meldung && !standortA) $('meldung').textContent = D.meldung;
     $('modus').textContent = s.modus || '–';
     $('phase').textContent = s.modus === 'Fahrt' ? `${s.phase}, Etappe ${s.etappe}: ${s.etappe_name}` : '–';

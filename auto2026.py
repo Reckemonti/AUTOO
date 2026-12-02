@@ -38,6 +38,7 @@ MODI = ["bereit", "Countdown", "Fahrt", "Motortest", "Sensoranzeige", "Karte sca
 VORNE_LIDAR, HINTEN_LIDAR, SEITE = 0.055, 0.190, 0.066
 LIDAR_VOR_DREHPUNKT = 0.065                       # LiDAR sitzt so weit vor dem Drehpunkt (Bezugspunkt der Karte)
 ECKE_RADIUS = math.hypot(HINTEN_LIDAR - LIDAR_VOR_DREHPUNKT, SEITE)   # weiteste Ecke vom Drehpunkt (0,141 m)
+NAV_TEMPO_MAX = 1.0   # m/s, hoechstes Tempo beim Flaggen-Abfahren (Regler in der App)
 JOY_TIMEOUT = 0.5   # s: kommt so lange kein Joystick-Signal vom Handy, bleibt das Auto stehen (Totmann)
 TEST = [(0.4, 0, 0.7), (0, 0, 0.3), (-0.4, 0, 0.7), (0, 0, 0.3), (0, 0.4, 0.7), (0, 0, 0.3), (0, -0.4, 0.7), (0, 0, 0.3)]
 TAKT = 0.02   # 50 Hz wie auf dem ESP32
@@ -61,6 +62,11 @@ class Auto:
         self.ctl = Regler()
         hw = self.ctl.hw
         self.hw = Hardware(hw)
+        self.nav_tempo = hw.navTempo
+        try:
+            self.nav_tempo = max(0.1, min(NAV_TEMPO_MAX, float(open(os.path.join(HIER, "navtempo.txt")).read())))
+        except (OSError, ValueError):
+            pass
         if not self.hw.echt:
             aus("!!! ACHTUNG: python3-lgpio fehlt -> Motoren sind nur eine ATTRAPPE, das Auto faehrt NICHT. "
                 "Abhilfe: sudo apt install -y python3-lgpio && sudo systemctl restart auto2026")
@@ -124,7 +130,7 @@ class Auto:
             "lidar_punkte": self.lid.punkte_pro_umdrehung, "vorne": scan_min(a, d, 0, 15), "links": scan_min(a, d, 90, 5),
             "rechts": scan_min(a, d, 270, 5), "hdg": z["hdg"], "soll": z["cmdHdg"], "pwm": list(self.pwm),
             "wechsel": self.wechsel_txt[-10:], "protokoll_datei": self.protokoll_pfad,
-            "fahrt_ordner": self.ordner, "trim": self.hw.trim,
+            "fahrt_ordner": self.ordner, "trim": self.hw.trim, "nav_tempo": self.nav_tempo, "nav_tempo_max": NAV_TEMPO_MAX,
         }
 
     def sensor_zeile(self):
@@ -139,6 +145,13 @@ class Auto:
         if isinstance(c, tuple):        # Joystick vom Handy
             if c[0] == "fahr" and self.mode == 5:
                 self.joy = (max(-1.0, min(1.0, c[1])), max(-1.0, min(1.0, c[2])), time.monotonic())
+            elif c[0] == "navtempo":
+                self.nav_tempo = max(0.1, min(NAV_TEMPO_MAX, float(c[1])))
+                try:
+                    open(os.path.join(HIER, "navtempo.txt"), "w").write("%.2f\n" % self.nav_tempo)
+                except OSError:
+                    pass
+                aus("Tempo Flaggen: %.2f m/s" % self.nav_tempo)
             elif c[0] == "trim":
                 self.hw.setze_trim(c[1])
                 aus("Geradeauslauf: %+.0f %%" % (self.hw.trim * 100))
@@ -471,7 +484,7 @@ class Auto:
                 if not pfad:
                     pl, pr, info = 0.0, 0.0, "kein Weg zur Flagge %d" % (idx + 1)
                 else:
-                    pl, pr, info = navi.folgen(pose, pfad, {"u0": hw.u0, "kV": hw.kV, "tempo": hw.navTempo,
+                    pl, pr, info = navi.folgen(pose, pfad, {"u0": hw.u0, "kV": hw.kV, "tempo": self.nav_tempo,
                                                            "dreh_pwm": hw.navDrehPwm, "stop": hw.stopAbstand}, frei)
                 self.app_info = "Flagge %d von %d: %s" % (idx + 1, n, info)
         self.hw.motoren(pl, pr)
