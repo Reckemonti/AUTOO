@@ -39,6 +39,15 @@ EOF
 sudo systemctl daemon-reload
 sudo systemctl enable auto2026
 
+echo "== Motor-Pins beim Aufstarten auf AUS (gegen Zucken der Motoren) =="
+CFG=/boot/firmware/config.txt; [ -f "$CFG" ] || CFG=/boot/config.txt
+if ! grep -q "^gpio=12,13,18,19=op,dl" "$CFG"; then
+  printf '\n# Auto 2026: L298N-Eingaenge gleich beim Einschalten auf 0 (Motoren zucken sonst)\ngpio=12,13,18,19=op,dl\n' | sudo tee -a "$CFG" > /dev/null
+  echo "  in $CFG eingetragen (wirkt nach dem Neustart)"
+else
+  echo "  schon eingetragen"
+fi
+
 echo "== Standard-WLAN: iPhone-Hotspot =="
 HOTSPOT_NAME="IPhone von Roman"
 # gleiche Schreibweise wie das iPhone sie sendet (z. B. «iPhone» statt «IPhone») suchen

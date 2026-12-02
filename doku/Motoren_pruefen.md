@@ -51,3 +51,14 @@ Mit Multimeter: während Test 3 an OUT1/OUT2 muss etwa die Akkuspannung (ca. 10�
 - Ausgabe von Schritt 1
 - Was bei Schritt 3 passiert ist
 - Foto der Verdrahtung am L298N und am Pi
+
+## 6. Motoren zucken beim Aufstarten
+
+Beim Einschalten sind die Pi-Pins kurz «offen», bis das Programm läuft; der L298N sieht dann Zufallssignale.
+`installieren.sh` trägt deshalb in `/boot/firmware/config.txt` ein, dass die 4 Motor-Pins sofort auf AUS gehen:
+
+```
+gpio=12,13,18,19=op,dl
+```
+
+Hilft das nicht ganz: je einen **10-kΩ-Widerstand** von IN1, IN2, IN3, IN4 nach GND (am L298N).
