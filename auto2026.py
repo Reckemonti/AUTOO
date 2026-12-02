@@ -505,6 +505,8 @@ class Auto:
                 x /= m
                 return 0.0 if abs(x) < 0.02 else (1 if x > 0 else -1) * (hw.u0 + abs(x) * (hw.handPwmMax - hw.u0))
             pl, pr = pwm(L), pwm(R)
+            if pl * pr < 0:   # Raeder gegeneinander = Drehen auf der Stelle: braucht volle Kraft (NAV_DREH_PWM)
+                pl, pr = math.copysign(hw.navDrehPwm, pl), math.copysign(hw.navDrehPwm, pr)
         elif self.mode == 7:   # Standort pruefen: 3 Umdrehungen auf der Stelle, die Karte ortet dabei mit
             try:
                 while True:

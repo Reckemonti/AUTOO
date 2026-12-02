@@ -10,7 +10,7 @@
 // ---------- Motoren ----------
 static const float MOTOR_PWM_MAX = 1.0f;   // hoechste PWM (0..1). 1.0 = Motoren an der vollen 12-V-Batterie (Entscheid Nico).
                                            // Der Regler schiebt beide Seiten gemeinsam nach unten, wenn eine ueber 1 kaeme: Lenk-Reserve bleibt.
-static const float U0 = 0.14f;             // kleinste PWM, bei der das Auto gerade losrollt (0..1). Mit "mot" pruefen.
+static const float U0 = 0.40f;             // kleinste PWM, bei der das Auto gerade losrollt (0..1). Test 02.12.2026: unter 0,40 bewegt sich nichts.
 static const float KV = 1.45f;             // Tempo-Faktor: Tempo (m/s) = (PWM - U0) * KV. Nur fuer die Weg-Schaetzung und die PWM-Berechnung.
 
 // ---------- LiDAR (RPLIDAR A3) ----------
@@ -66,10 +66,10 @@ static const float FAHRZEIT_MAX = 300.0f;          // s: nach 5 Minuten immer an
 static const float LIDAR_TIMEOUT = 0.5f;           // s: so lange keine Umdrehung = STOERUNG
 static const float LIDAR_HZ = 10.0f;               // Soll-Drehzahl des A3 (Umdrehungen pro Sekunde)
 // ---------- Handy-App: von Hand fahren (Karte scannen) und Flaggen abfahren ----------
-static const float HAND_PWM_MAX = 0.70f;           // hoechste PWM beim Fahren von Hand (0..1), Joystick ganz aussen
+static const float HAND_PWM_MAX = 1.00f;           // hoechste PWM beim Fahren von Hand (0..1), Joystick ganz aussen
 static const float HAND_DREH = 0.55f;              // Anteil Lenken beim Joystick (0..1): mehr = dreht schneller
 static const float NAV_TEMPO = 0.35f;              // m/s beim Abfahren der Flaggen
-static const float NAV_DREH_PWM = 0.45f;           // PWM beim Drehen auf der Stelle (Panzerlenkung braucht viel Kraft)
+static const float NAV_DREH_PWM = 1.00f;           // PWM beim Drehen auf der Stelle. Test 02.12.2026: braucht volle Kraft.
 static const float STOP_ABSTAND = 0.30f;           // m: Hindernis vorne naeher -> nicht weiter vorwaerts (Hand und Flaggen)
 static const float FLAGGE_RADIUS = 0.30f;          // m: so nah = Flagge erreicht
 // LIDAR_PORT steht in auto2026.py nicht hier: Standard /dev/ttyUSB0 (USB-Adapter des A3)

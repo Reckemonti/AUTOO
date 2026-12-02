@@ -188,7 +188,7 @@ def folgen(pose, pfad, einst, vorne_frei):
     global _dreht
     if abs(fehler) > math.radians(55) or (_dreht and abs(fehler) > math.radians(20)):
         _dreht = True
-        p = einst["dreh_pwm"] * (0.75 if abs(fehler) < math.radians(45) else 1.0) * (1 if fehler > 0 else -1)
+        p = einst["dreh_pwm"] * (1 if fehler > 0 else -1)
         return -p, p, "dreht zum Weg (%.0f Grad)" % math.degrees(fehler)
     _dreht = False
     if 0 < vorne_frei < einst["stop"]:
