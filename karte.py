@@ -557,7 +557,7 @@ def prozess(eingang, befehle, lidar_x, port_web=8080, zur_steuerung=None, flagge
             eintragen = modus in ("wettbewerb", "hand") or (modus == "bereit" and slam.scans < 3)
             slam.scan(a, d, hdg, odo, eintragen)
             navigation()
-            if modus == "orten" and zur_steuerung is not None:
+            if modus in ("orten", "hand") and zur_steuerung is not None:
                 try:
                     zur_steuerung.put_nowait(("pose", float(slam.pose[2]), time.monotonic()))
                 except queue.Full:

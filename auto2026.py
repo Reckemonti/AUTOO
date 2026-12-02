@@ -186,6 +186,7 @@ class Auto:
                 self.letzter_grund = "LiDAR liefert keine Daten"
                 return
             self.mode, self.joy, self.app_info = 5, (0.0, 0.0, 0.0), "Karte scannen: mit dem Joystick fahren"
+            self.halte_th = self.hand_th = None
             aus(self.app_info)
         elif c == "orten":
             if self.mode not in (0, 4):
@@ -434,6 +435,24 @@ class Auto:
                 info.append("zum Drehen zu eng (%.2f m)" % max(0.0, dr))
             self.app_info = ("Hindernis: " + ", ".join(info) + " (Joystick: andere Richtung)") if info \
                 else "Karte scannen: mit dem Joystick fahren"
+            # Geradeaus-Halten: Joystick (fast) gerade nach vorne/hinten -> Richtung aus der Karte festhalten und nachregeln
+            th = None
+            try:
+                while True:
+                    m = self.zur_steuerung.get_nowait()
+                    if m[0] == "pose":
+                        th = m[1]
+            except queue.Empty:
+                pass
+            if th is not None:
+                self.hand_th = th
+            if abs(self.joy[1]) < 0.12 and abs(v) > 0.03 and getattr(self, "hand_th", None) is not None:
+                if getattr(self, "halte_th", None) is None:
+                    self.halte_th = self.hand_th
+                fehl = (self.halte_th - self.hand_th + math.pi) % (2 * math.pi) - math.pi
+                w = max(-0.35, min(0.35, 2.5 * fehl)) * (1 if v > 0 else -1)
+            else:
+                self.halte_th = None
             L, R = v - w * hw.handDreh, v + w * hw.handDreh
             m = max(1.0, abs(L), abs(R))
             def pwm(x):

@@ -175,10 +175,10 @@ def folgen(pose, pfad, einst, vorne_frei):
     P = np.asarray(pfad)
     d = np.hypot(P[:, 0] - x, P[:, 1] - y)
     k = int(np.argmin(d))
-    # Zielpunkt: erster Punkt nach dem naechsten, der mindestens 0,45 m entfernt ist (sonst das Ende)
+    # Zielpunkt: erster Punkt nach dem naechsten, der mindestens 0,60 m entfernt ist (sonst das Ende)
     ziel = P[-1]
     for m in range(k, len(P)):
-        if d[m] >= 0.45:
+        if d[m] >= 0.60:
             ziel = P[m]
             break
     rest = float(np.hypot(P[-1, 0] - x, P[-1, 1] - y))
@@ -199,7 +199,7 @@ def folgen(pose, pfad, einst, vorne_frei):
         tempo *= max(0.3, (vorne_frei - einst["stop"]) / 0.5)
     # Pure Pursuit: Kreisbogen zum Zielpunkt, Kruemmung k = 2 sin(fehler) / Abstand; Raeder innen/aussen mit v -+ w*Spur/2
     ld = max(0.2, float(math.hypot(ziel[0] - x, ziel[1] - y)))
-    k = max(-6.0, min(6.0, 2.0 * math.sin(fehler) / ld))
+    k = max(-4.0, min(4.0, 2.0 * math.sin(fehler) / ld))
     vl, vr = tempo * (1 - k * SPUR / 2), tempo * (1 + k * SPUR / 2)
     pwm = lambda v: 0.0 if abs(v) < 0.01 else (1 if v > 0 else -1) * (einst["u0"] + abs(v) / einst["kV"])
     return pwm(vl), pwm(vr), "faehrt zur Flagge (noch %.1f m)" % rest
