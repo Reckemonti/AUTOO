@@ -32,9 +32,10 @@ from lidar_a3 import LidarA3          # noqa: E402
 import karte                          # noqa: E402
 import navi                           # noqa: E402
 from fahrtenschreiber import Fahrtenschreiber, KURZ as SCHREIBER_MODI   # noqa: E402
+import kalibrieren                    # noqa: E402
 
 MODI = ["bereit", "Countdown", "Fahrt", "Motortest", "Sensoranzeige", "Karte scannen (von Hand)", "Flaggen abfahren",
-        "Standort pruefen (dreht 3x)"]
+        "Standort pruefen (dreht 3x)", "Boden kalibrieren"]
 # Auto-Masse ab LiDAR-Mitte (Nico, 02.12.2026): vorne 55 mm, hinten 190 mm, links/rechts 66 mm
 VORNE_LIDAR, HINTEN_LIDAR, SEITE = 0.055, 0.190, 0.066
 LIDAR_VOR_DREHPUNKT = 0.065                       # LiDAR sitzt so weit vor dem Drehpunkt (Bezugspunkt der Karte)
@@ -104,6 +105,12 @@ class Auto:
         self.letzter_grund = ""
         self.schreiber = Fahrtenschreiber()   # jede Fahrt als CSV (50 Hz)
         self.lage = None                      # letzte Lage aus der Karte: (x, y, Richtung rad, Zeitpunkt)
+        # Boden-Kalibrierung: Standardwerte merken (fuer «Standard»), aktive Kalibrierung laden
+        self.kal, self.kalib_aktiv, self.kalib_text = None, "", ""
+        self.kalib_standard = {"u0": hw.u0, "kV": hw.kV, "spur": navi.SPUR, "dreh_pwm": hw.navDrehPwm, "trim": self.hw.trim}
+        e = kalibrieren.laden()
+        if e:
+            self.kalib_anwenden(e, open(os.path.join(kalibrieren.ORDNER, "aktiv.txt"), encoding="utf-8").read().strip())
 
     # ---------------- Hilfen ----------------
     def an_karte(self, m):
@@ -135,7 +142,44 @@ class Auto:
             "rechts": scan_min(a, d, 270, 5), "hdg": z["hdg"], "soll": z["cmdHdg"], "pwm": list(self.pwm),
             "wechsel": self.wechsel_txt[-10:], "protokoll_datei": self.protokoll_pfad,
             "fahrt_ordner": self.ordner, "trim": self.hw.trim, "nav_tempo": self.nav_tempo, "nav_tempo_max": NAV_TEMPO_MAX,
+            "kalib": {"aktiv": self.kalib_aktiv, "boeden": kalibrieren.boeden(), "text": self.kalib_text},
         }
+
+    # ---------------- Boden-Kalibrierung ----------------
+    def kalib_anwenden(self, e, name):
+        """Werte einer Kalibrierung (oder die Standardwerte) fuer Fahren von Hand und Flaggen einsetzen"""
+        hw = self.ctl.hw
+        hw.u0 = max(0.25, min(0.75, float(e["u0"])))
+        hw.kV = max(0.3, min(4.0, float(e["kV"])))
+        hw.navDrehPwm = max(hw.u0, min(1.0, float(e["dreh_pwm"])))
+        navi.SPUR = max(0.15, min(1.5, float(e["spur"])))
+        self.hw.setze_trim(e["trim"])
+        self.kalib_aktiv = name
+        self.kalib_text = kalibrieren.text(e) if "boden" in e else "Standardwerte (ohne Kalibrierung)"
+        aus("Boden %s: u0 %.2f, kV %.2f, Spur %.2f m, Drehen %.2f, Trim %+.2f" % (
+            name or "Standard", hw.u0, hw.kV, navi.SPUR, hw.navDrehPwm, self.hw.trim))
+
+    def kalib_schritt(self, jetzt):
+        if not self.lid.lebt(self.ctl.hw.lidarTimeout):
+            self.stop("STOERUNG: LiDAR liefert keine Umdrehung")
+            return
+        try:
+            while True:
+                m = self.zur_steuerung.get_nowait()
+                if m[0] == "pose":
+                    self.lage = (m[3], m[4], m[1], m[2])
+        except queue.Empty:
+            pass
+        pl, pr, info, fertig = self.kal.schritt(jetzt, self.lage, self.freiraum())
+        self.hw.motoren(pl, pr, trim=False, roh=True)   # ohne Trim (sonst misst man den alten mit), Rampe ab 30 %
+        self.pwm = (pl, pr)
+        self.app_info = info
+        if fertig:
+            alt = {"u0": self.ctl.hw.u0, "kV": self.ctl.hw.kV, "spur": navi.SPUR, "trim": self.hw.trim}
+            e = self.kal.auswerten(alt)
+            name = kalibrieren.speichern(e)
+            self.kalib_anwenden(e, name)
+            self.stop("Kalibrieren fertig: Boden «%s» gespeichert und aktiv" % e["boden"])
 
     def sensor_zeile(self):
         s = self.status()
@@ -159,6 +203,30 @@ class Auto:
             elif c[0] == "trim":
                 self.hw.setze_trim(c[1])
                 aus("Geradeauslauf: %+.0f %%" % (self.hw.trim * 100))
+            elif c[0] == "kalib":           # Boden kalibrieren starten, c[1] = Name des Bodens
+                if self.mode not in (0, 4):
+                    aus("Erst STOP, dann kalibrieren.")
+                    return
+                if not self.lid.lebt(self.ctl.hw.lidarTimeout):
+                    self.letzter_grund = "LiDAR liefert keine Daten"
+                    return
+                self.kal = kalibrieren.Kalibrierung(str(c[1]).strip() or "Boden")
+                self.mode, self.lage, self.app_info = 8, None, "Kalibrieren: startet"
+                aus("Kalibrieren gestartet: Boden «%s»" % self.kal.boden)
+            elif c[0] == "kalib_wahl":      # gespeicherten Boden aktiv setzen ("" = Standardwerte)
+                if self.mode not in (0, 4):
+                    return
+                if not c[1]:
+                    self.kalib_anwenden(self.kalib_standard, "")
+                    try:
+                        os.remove(os.path.join(kalibrieren.ORDNER, "aktiv.txt"))
+                    except OSError:
+                        pass
+                else:
+                    e = kalibrieren.laden(c[1])
+                    if e:
+                        kalibrieren.aktiv_setzen(c[1])
+                        self.kalib_anwenden(e, c[1])
             return
         c = c.strip().lower()
         if not c:
@@ -299,7 +367,7 @@ class Auto:
         # Taster (gegen GND): Start bzw. Stop, 1 s entprellt
         if self.hw.taste() and jetzt - self.taste_t > 1.0:
             self.taste_t = jetzt
-            if self.mode in (1, 2, 3, 5, 6, 7):
+            if self.mode in (1, 2, 3, 5, 6, 7, 8):
                 self.stop("Taste")
             else:
                 self.start()
@@ -309,7 +377,8 @@ class Auto:
             self.umdr_alt = self.lid.umdrehungen
             sa, sd = self.lid.letzter_scan
             z = self.ctl.zustand()
-            modus = {2: "wettbewerb", 5: "hand", 6: "flaggen", 7: "hand" if getattr(self, "orten_scan", False) else "orten"}.get(self.mode, "bereit")
+            modus = {2: "wettbewerb", 5: "hand", 6: "flaggen", 7: "hand" if getattr(self, "orten_scan", False) else "orten",
+                     8: "kalib"}.get(self.mode, "bereit")
             if modus == "wettbewerb":
                 hdg, odo = z["hdg"], z["odo"]
             elif modus in ("hand", "flaggen"):
@@ -351,6 +420,9 @@ class Auto:
             return
         if self.mode in (5, 6, 7):
             self.app_schritt(jetzt)
+            return
+        if self.mode == 8:
+            self.kalib_schritt(jetzt)
             return
         if self.mode != 2:
             self.hw.motoren(0, 0)

@@ -33,14 +33,15 @@ class Hardware:
             lgpio.gpio_claim_input(self.h, hw.pinTaste, lgpio.SET_PULL_UP)
         self.motoren(0, 0)
 
-    def _seite(self, in1, in2, p, inv):
+    def _seite(self, in1, in2, p, inv, roh=False):
         if inv:
             p = -p
         p = max(-1.0, min(1.0, p))
         # Untergrenze fuer ALLE Befehle: darunter bewegen sich die Motoren nicht (Test 02.12.2026: 40 %)
+        # roh = ohne Untergrenze (nur Kalibrieren: Anfahr-Rampe beginnt unter U0)
         if abs(p) < 0.02:
             p = 0.0
-        elif abs(p) < self.hw.u0:
+        elif abs(p) < self.hw.u0 and not roh:
             p = self.hw.u0 if p > 0 else -self.hw.u0
         duty = abs(p) * 100.0
         if not self.echt:
@@ -62,8 +63,9 @@ class Hardware:
         except OSError:
             pass
 
-    def motoren(self, l, r, trim=True):
-        """l, r: -1..1 (Regler-Ausgang), wird mit MOTOR_PWM_MAX skaliert. trim: Geradeauslauf-Korrektur anwenden."""
+    def motoren(self, l, r, trim=True, roh=False):
+        """l, r: -1..1 (Regler-Ausgang), wird mit MOTOR_PWM_MAX skaliert. trim: Geradeauslauf-Korrektur anwenden.
+        roh: keine Untergrenze U0 (nur fuer die Anfahr-Rampe beim Kalibrieren)."""
         m = self.hw.motorPwmMax
         # Trim nur auf den Anteil ueber U0 (darunter steht der Motor): sonst wuerde eine Seite bei langsamer Fahrt ganz stehen
         u0 = self.hw.u0
@@ -76,8 +78,8 @@ class Hardware:
         if self.letzte is not None and (l, r) == self.letzte:   # lgpio nicht unnoetig neu setzen (PWM wuerde neu starten)
             return
         self.letzte = (l, r)
-        self._seite(self.hw.pinLIn1, self.hw.pinLIn2, l * m, self.hw.invertL)
-        self._seite(self.hw.pinRIn1, self.hw.pinRIn2, r * m, self.hw.invertR)
+        self._seite(self.hw.pinLIn1, self.hw.pinLIn2, l * m, self.hw.invertL, roh)
+        self._seite(self.hw.pinRIn1, self.hw.pinRIn2, r * m, self.hw.invertR, roh)
 
     def taste(self):
         """True, solange der Taster gedrueckt ist (gegen GND)."""

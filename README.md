@@ -21,6 +21,16 @@ Gerät (Handy oder Laptop) mit dem Hotspot «IPhone von Roman» verbinden, am Pi
 dann im Browser `http://172.20.10.x:8080`.
 **Klappt es nicht: [doku/App_verbinden.md](doku/App_verbinden.md)** (Schritt für Schritt mit Fehlersuche).
 
+## Boden kalibrieren
+
+App → Reiter **🕹️ Karte scannen** → Kasten **📏 Boden kalibrieren**: Namen eingeben (z. B. «Schule Gang»),
+zweimal auf **Kalibrieren starten** tippen. Das Auto fährt ca. 40 s ein Testprogramm (langsam anfahren,
+geradeaus 55/70/100 % vor und zurück, Kurven, auf der Stelle drehen) und misst mit dem LiDAR, wie es auf diesem
+Boden wirklich fährt. Braucht ca. 3 × 3 m frei; vor Hindernissen bricht es den Schritt ab.
+Ergebnis: ab welcher PWM es fährt (u0), Tempo pro PWM (kV), Kurven-Spur, Geradeauslauf (Trim), Dreh-PWM.
+Die Werte gelten sofort für «Von Hand fahren» und «Flaggen» und bleiben nach dem Neustart aktiv
+(`kalib/<boden>.json`). Unter dem Knopf lässt sich ein anderer gespeicherter Boden oder «Standardwerte» wählen.
+
 ## Fahrtenschreiber
 
 Jede Fahrt (Karte scannen, Flaggen, Standort prüfen, Motortest, Wettbewerb) wird automatisch als CSV-Datei

@@ -340,6 +340,12 @@ def _handler(z, befehle, intern):
                 if u.path == "/navtempo":                     # Tempo Flaggen-Abfahren (m/s)
                     befehle.put(("navtempo", float(q.get("v", 0.35))))
                     return self._send(200, "text/plain", b"ok")
+                if u.path == "/kalib":                        # Boden kalibrieren starten (Name des Bodens)
+                    befehle.put(("kalib", q.get("boden", "Boden")[:30]))
+                    return self._send(200, "text/plain", b"ok")
+                if u.path == "/kalib_wahl":                   # gespeicherten Boden verwenden ("" = Standardwerte)
+                    befehle.put(("kalib_wahl", q.get("boden", "")[:30]))
+                    return self._send(200, "text/plain", b"ok")
                 if u.path == "/trim":                         # Geradeauslauf -0.4..0.4
                     befehle.put(("trim", float(q.get("t", 0))))
                     return self._send(200, "text/plain", b"ok")
@@ -366,7 +372,8 @@ def _handler(z, befehle, intern):
             """Update von GitHub, Neustart, WLAN hinzufuegen. Nur im Stand (nicht waehrend einer Fahrt)."""
             with z.lock:
                 modus = str(z.status.get("modus", ""))
-            if modus in ("Countdown", "Fahrt", "Flaggen abfahren", "Karte scannen (von Hand)", "Motortest"):
+            if modus in ("Countdown", "Fahrt", "Flaggen abfahren", "Karte scannen (von Hand)", "Motortest", "Boden kalibrieren",
+                         "Standort pruefen (dreht 3x)"):
                 return self._send(409, "text/plain; charset=utf-8", ("Zuerst STOP (Modus: %s)" % modus).encode())
             txt = _system_befehl(was, q)
             return self._send(200, "text/plain; charset=utf-8", txt.encode())
@@ -600,10 +607,11 @@ def prozess(eingang, befehle, lidar_x, port_web=8080, zur_steuerung=None, flagge
                 pass
             _, a, d, hdg, odo, modus = m
             # eintragen: Wettbewerb und Karte scannen immer; Flaggen nie (nur orten); bereit nur, solange die Karte leer ist
-            eintragen = modus in ("wettbewerb", "hand") or (modus == "bereit" and slam.scans < 3)
+            # kalib (Boden kalibrieren) wie Karte scannen, aber ohne Weg aus der PWM (odo None): sonst misst man das Modell mit
+            eintragen = modus in ("wettbewerb", "hand", "kalib") or (modus == "bereit" and slam.scans < 3)
             slam.scan(a, d, hdg, odo, eintragen)
             navigation()
-            if modus in ("orten", "hand") and zur_steuerung is not None:
+            if modus in ("orten", "hand", "kalib") and zur_steuerung is not None:
                 try:
                     zur_steuerung.put_nowait(("pose", float(slam.pose[2]), time.monotonic(), float(slam.pose[0]), float(slam.pose[1])))
                 except queue.Full:

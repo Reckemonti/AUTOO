@@ -98,8 +98,16 @@
       <div class="reihe2"><button id="hand" class="gruen" style="font-size:18px">🕹️ Von Hand fahren</button><button id="rundum" class="blau" data-name="Umgebung scannen">🔄 Umgebung scannen</button></div>
       <div class="joy" id="joy" aria-label="Joystick"><span style="top:6px;left:50%;transform:translateX(-50%)">vor</span><span style="bottom:6px;left:50%;transform:translateX(-50%)">zurück</span><span style="left:8px;top:50%;transform:translateY(-50%)">links</span><span style="right:8px;top:50%;transform:translateY(-50%)">rechts</span><i id="knopf"></i></div>
       <label class="sl"><span>Tempo</span><b id="tempoV">60 %</b><input type="range" id="tempo" min="20" max="100" step="5" value="60"></label>
-      <label class="sl"><span>Geradeauslauf (zieht nach links → nach rechts schieben)</span><b id="trimV">–</b><input type="range" id="trim" min="-30" max="30" step="1" value="10"></label>
+      <label class="sl"><span>Geradeauslauf (zieht nach links → nach rechts schieben)</span><b id="trimV">–</b><input type="range" id="trim" min="-40" max="40" step="1" value="10"></label>
       <div class="reihe"><button id="k-neu">Neue Karte</button><button id="k-speichern" class="blau">Speichern</button><button id="k-laden">Laden</button></div>
+      <details class="box" id="kalib-box">
+        <summary><b>📏 Boden kalibrieren</b> <span class="klein" id="kalib-aktiv">–</span></summary>
+        <div class="klein">Das Auto fährt ca. 40 s ein Testprogramm (anfahren, geradeaus 55/70/100 %, Kurven, drehen) und misst mit der Karte, wie es auf diesem Boden wirklich fährt. Braucht ca. 3 × 3 m frei. Danach gelten die Werte für «Von Hand fahren» und «Flaggen» (auch der Geradeauslauf wird gesetzt).</div>
+        <input id="kalib-name" placeholder="Name des Bodens, z. B. Schule Gang" autocomplete="off" maxlength="30" style="font:16px system-ui;padding:10px;border-radius:8px;border:1px solid #3a434f;background:var(--fl2);color:var(--tx);width:100%;box-sizing:border-box">
+        <button id="kalib-start" class="blau" data-name="Kalibrieren" style="font-size:18px">📏 Kalibrieren starten</button>
+        <pre id="kalib-text" class="klein" style="white-space:pre-wrap"></pre>
+        <div class="reihe2"><select id="kalib-wahl" style="font:16px system-ui;padding:8px;border-radius:8px;background:var(--fl2);color:var(--tx)"></select><button id="kalib-nimm" data-name="Boden verwenden">Diesen Boden verwenden</button></div>
+      </details>
       <details class="hilfe"><summary>ⓘ Hilfe</summary>«Von Hand fahren» drücken, dann mit dem Joystick langsam durch alle Räume fahren. Loslassen = Auto hält. Vor Hindernissen näher als 30 cm fährt es nicht weiter vorwärts. Am Schluss «Speichern»: die Karte wird beim nächsten Einschalten automatisch geladen. Neue Karte = das Auto steht jetzt am Startpunkt.</details>
     </div>
 
@@ -186,6 +194,25 @@ const zweimal = (id, text, f) => { const b = $(id); b.onclick = () => {
   if (b.dataset.ok) { delete b.dataset.ok; b.textContent = text; f(); }
   else { b.dataset.ok = 1; b.textContent = 'Sicher? Nochmals'; setTimeout(() => { delete b.dataset.ok; b.textContent = text; }, 4000); } }; };
 zweimal('s-update', 'Update holen + Neustart', () => sys('update'));
+// Boden kalibrieren
+zweimal('kalib-start', '📏 Kalibrieren starten', () => {
+  const n = $('kalib-name').value.trim() || 'Boden';
+  knopfText = 'Kalibrieren «' + n + '»'; post('/kalib?boden=' + encodeURIComponent(n));
+});
+$('kalib-nimm').onclick = () => {
+  const n = $('kalib-wahl').value; knopfText = n ? 'Boden «' + n + '» verwenden' : 'Standardwerte verwenden';
+  post('/kalib_wahl?boden=' + encodeURIComponent(n));
+};
+let kalibListe = '';
+const kalibZeig = (k, laeuft) => {
+  $('kalib-aktiv').textContent = k.aktiv ? '(aktiv: ' + k.aktiv + ')' : '(Standardwerte)';
+  $('kalib-text').textContent = laeuft || k.text || '';
+  const l = JSON.stringify(k.boeden) + k.aktiv;
+  if (l !== kalibListe) {   // Auswahl nur neu aufbauen, wenn sich etwas geändert hat
+    kalibListe = l; const w = $('kalib-wahl'); w.textContent = '';
+    [''].concat(k.boeden).forEach((b) => { const o = document.createElement('option'); o.value = b; o.textContent = b || 'Standardwerte'; o.selected = b === k.aktiv; w.appendChild(o); });
+  }
+};
 $('s-update').addEventListener('click', () => { if ($('s-update').dataset.ok) $('s-update').textContent = 'Wirklich Update durchführen? Nochmals drücken'; });
 $('p-wett').appendChild($('sys')); $('sys').open = true; $('sys').querySelector('summary').hidden = true;
 $('p-wett').querySelector('.hilfe').hidden = true;
@@ -400,6 +427,7 @@ async function holen() {
     const s = D.status || {}; S = s;
     if (s.nav_tempo !== undefined && Date.now() - navAktiv > 3000) { $('navtempo').value = s.nav_tempo; navZeig(); }
     if (s.trim !== undefined && Date.now() - trimAktiv > 3000) { const t = Math.round(s.trim * 100); $('trim').value = t; $('trimV').textContent = (t > 0 ? '+' : '') + t + ' %'; }
+    if (s.kalib) kalibZeig(s.kalib, s.modus === 'Boden kalibrieren' ? s.info : '');
     $('verb').textContent = 'verbunden'; $('verb').style.color = '#81c995';
     $('info').textContent = s.info || '–';
     $('kopfinfo').textContent = s.info || '–';

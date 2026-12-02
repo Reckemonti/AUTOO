@@ -12,7 +12,7 @@ HIER = os.path.dirname(os.path.abspath(__file__))
 ORDNER = os.path.join(HIER, "fahrten", "schreiber")
 MAX_DATEIEN = 40
 KOPF = "t_s;modus;pwm_l;pwm_r;x_m;y_m;richtung_grad;lage_alter_s;vorne_m;info\n"
-KURZ = {2: "wettbewerb", 3: "motortest", 5: "hand", 6: "flaggen", 7: "orten"}
+KURZ = {2: "wettbewerb", 3: "motortest", 5: "hand", 6: "flaggen", 7: "orten", 8: "kalib"}
 
 
 def _zahl(v, fmt):
