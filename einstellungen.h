@@ -53,8 +53,10 @@ static const int ROUTE_N = sizeof(ROUTE) / sizeof(ROUTE[0]);
 
 
 // ---------- Hardware Raspberry Pi 4 (BCM-Nummern der GPIOs, nicht die Stiftnummern) ----------
-static const int PIN_L_IN1 = 12, PIN_L_IN2 = 13;   // L298N IN1/IN2 = linke Seite (Stift 32 / 33)
-static const int PIN_R_IN1 = 18, PIN_R_IN2 = 19;   // L298N IN3/IN4 = rechte Seite (Stift 12 / 35)
+// Motortest am echten Auto (02.12.2026): Seiten waren vertauscht und beide falsch herum.
+// Darum: linker Motor haengt an IN3/IN4, rechter an IN1/IN2, je mit vertauschter Richtung (Verdrahtung bleibt).
+static const int PIN_L_IN1 = 19, PIN_L_IN2 = 18;   // linke Seite: L298N IN4 / IN3 (Stift 35 / 12)
+static const int PIN_R_IN1 = 13, PIN_R_IN2 = 12;   // rechte Seite: L298N IN2 / IN1 (Stift 33 / 32)
 static const int INVERT_L = 0, INVERT_R = 0;       // dreht eine Seite rueckwaerts statt vorwaerts: 1
 static const int PWM_FREQ = 1000;                  // Hz fuer den L298N
 static const int PIN_TASTE = 17;                   // Start/Stop-Taster gegen GND (Stift 11), interner Pull-up
