@@ -55,6 +55,11 @@ class Auto:
         self.ctl = Regler()
         hw = self.ctl.hw
         self.hw = Hardware(hw)
+        if not self.hw.echt:
+            aus("!!! ACHTUNG: python3-lgpio fehlt -> Motoren sind nur eine ATTRAPPE, das Auto faehrt NICHT. "
+                "Abhilfe: sudo apt install -y python3-lgpio && sudo systemctl restart auto2026")
+        else:
+            aus("Motoren: lgpio ok (L298N an GPIO %d/%d und %d/%d)." % (hw.pinLIn1, hw.pinLIn2, hw.pinRIn1, hw.pinRIn2))
         self.lid = LidarA3(port, hw.lidarWinkel, hw.lidarHz)
         self.befehle = mp.Queue()
         self.zur_karte = mp.Queue(maxsize=30)

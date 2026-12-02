@@ -34,6 +34,7 @@ Wurde `einstellungen.h` auf dem Pi geändert und `git pull` meldet einen Konflik
 
 | Datei | Inhalt |
 |---|---|
+| `Motoren_pruefen.md` | Auto fährt nicht: Software, direkter Motortest, Verdrahtung |
 | `App_verbinden.md` | Handy/Laptop mit der App verbinden, was tun wenn es nicht klappt |
 | `Pi_einrichten.pdf` | Pi einrichten, Schritt für Schritt |
 | `KI_Info_Pi_Einrichten.md` / `.pdf` | Infos für eine KI, die beim Einrichten hilft (als Ganzes in den Chat geben) |
