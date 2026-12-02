@@ -61,7 +61,7 @@
   <div>
     <canvas id="c" class="karte" width="900" height="900"></canvas>
     <div class="zoomleiste"><button id="z-plus" data-name="Zoom +">＋</button><button id="z-minus" data-name="Zoom −">−</button><button id="z-auto" data-name="Alles zeigen">Alles zeigen</button><button id="z-auto2" data-name="Auto zeigen">Auto zeigen</button></div>
-    <div class="klein">Grünes Rechteck = Auto in echter Grösse (roter Punkt = LiDAR, weisser Pfeil = vorne), gestrichelter Kreis = Schutzzone 20 cm. Schwarz = Wand, weiss = frei, grau = unbekannt, rot = LiDAR jetzt, blau = gefahrener Weg, gelb = geplanter Weg, orange Fähnchen = Flaggen. Ziehen = verschieben, zwei Finger / Mausrad / ＋ − = zoomen, Doppeltipp = alles zeigen.</div>
+    <div class="klein">Grünes Rechteck = Auto in echter Grösse (roter Punkt = LiDAR, weisser Pfeil = vorne), gestrichelter Kreis = Schutzzone (1 cm um die Ecken, auch beim Drehen). Schwarz = Wand, weiss = frei, grau = unbekannt, rot = LiDAR jetzt, blau = gefahrener Weg, gelb = geplanter Weg, orange Fähnchen = Flaggen. Ziehen = verschieben, zwei Finger / Mausrad / ＋ − = zoomen, Doppeltipp = alles zeigen.</div>
   </div>
   <div style="display:grid; gap:12px; align-content:start">
     <div id="meldung" aria-live="polite"></div>
@@ -233,9 +233,9 @@ function zeichnen() {
   g.fillStyle = '#e53935'; for (const p of D.punkte) g.fillRect(X(p[0]) - 2, Y(p[1]) - 2, 4, 4);
   (D.flaggen || []).forEach((f, i) => fahne(X(f[0]), Y(f[1]), i + 1, i === D.nav_idx));
   // Auto in echter Groesse (Masse ab LiDAR-Mitte: vorne 55 mm, hinten 190 mm, links/rechts je 66 mm; LiDAR 65 mm vor dem
-  // Bezugspunkt der Karte) + Schutzzone = Radius, um den die Wegplanung die Waende verbreitert (navi.AUTO_RADIUS 0,20 m)
+  // Bezugspunkt der Karte) + Schutzzone = Radius, um den die Wegplanung die Waende verbreitert (navi.AUTO_RADIUS 0,151 m)
   const [x, y, th] = D.pose, r = th * Math.PI / 180, m = v.s;
-  const LX = 0.065, VORNE = LX + 0.055, HINTEN = LX - 0.190, SEITE = 0.066, SCHUTZ = 0.20;
+  const LX = 0.065, VORNE = LX + 0.055, HINTEN = LX - 0.190, SEITE = 0.066, SCHUTZ = Math.hypot(Math.max(VORNE, -HINTEN), SEITE) + 0.01;   // weiteste Ecke + 1 cm = 0,151 m
   g.save(); g.translate(X(x), Y(y)); g.rotate(-r);
   g.setLineDash([6, 5]); g.strokeStyle = '#2e7d32'; g.lineWidth = 2;
   g.beginPath(); g.arc(0, 0, SCHUTZ * m, 0, 7); g.stroke(); g.setLineDash([]);

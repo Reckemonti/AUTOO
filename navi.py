@@ -11,16 +11,20 @@ import math
 import numpy as np
 
 ZELLE = 0.10          # m, Planungsraster
-AUTO_RADIUS = 0.20    # m, Waende werden so weit verbreitert
+# Auto ab Bezugspunkt: vorne 0,12 m, hinten 0,125 m, seitlich 0,066 m (LiDAR 0,065 m vor dem Bezugspunkt, Masse Nico
+# 02.12.2026) -> weiteste Ecke 0,141 m. Schutzzone = Ecke + 1 cm (dreht das Auto, ueberstreicht es diesen Kreis).
+AUTO_RADIUS = 0.151   # m, Waende werden so weit verbreitert
 NAH = 0.45            # m, naeher an einer Wand kostet extra
 UNBEKANNT_KOSTEN = 6.0   # unbekannte Zelle kostet so viel mehr wie freie (Weg bleibt lieber im Bekannten)
 
 
 def _verbreitern(belegt, r_zellen):
+    """r_zellen darf krumm sein (z. B. 1,51): genommen werden alle Zellen mit Mittelpunkt-Abstand <= r_zellen."""
     out = belegt.copy()
     h, w = belegt.shape
-    for di in range(-r_zellen, r_zellen + 1):
-        for dj in range(-r_zellen, r_zellen + 1):
+    n = int(math.ceil(r_zellen))
+    for di in range(-n, n + 1):
+        for dj in range(-n, n + 1):
             if di * di + dj * dj > r_zellen * r_zellen or (di == 0 and dj == 0):
                 continue
             src = belegt[max(0, -di):h - max(0, di), max(0, -dj):w - max(0, dj)]
@@ -41,7 +45,7 @@ def raster(slam):
     frei = Lb.mean(axis=(1, 3)) < -0.2
     # Unbekannt (grau) ist nicht gesperrt, nur teuer: um Ecken sieht der LiDAR beim Scannen oft nur streifend hin,
     # dort ist die Karte nicht sicher "frei". Waende bleiben gesperrt, vor Unerwartetem haelt das Auto (STOP_ABSTAND).
-    sperre = _verbreitern(belegt, int(math.ceil(AUTO_RADIUS / ZELLE)))
+    sperre = _verbreitern(belegt, AUTO_RADIUS / ZELLE)
     nah = _verbreitern(belegt, int(math.ceil(NAH / ZELLE)))
     kosten = np.where(nah, 3.0, 1.0) + np.where(frei, 0.0, UNBEKANNT_KOSTEN)
     x0 = (j0 - slam.cx) * slam.res
