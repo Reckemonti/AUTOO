@@ -34,6 +34,10 @@ import navi                           # noqa: E402
 
 MODI = ["bereit", "Countdown", "Fahrt", "Motortest", "Sensoranzeige", "Karte scannen (von Hand)", "Flaggen abfahren",
         "Standort pruefen (dreht 3x)"]
+# Auto-Masse ab LiDAR-Mitte (Nico, 02.12.2026): vorne 55 mm, hinten 190 mm, links/rechts 66 mm
+VORNE_LIDAR, HINTEN_LIDAR, SEITE = 0.055, 0.190, 0.066
+LIDAR_VOR_DREHPUNKT = 0.065                       # LiDAR sitzt so weit vor dem Drehpunkt (Bezugspunkt der Karte)
+ECKE_RADIUS = math.hypot(HINTEN_LIDAR - LIDAR_VOR_DREHPUNKT, SEITE)   # weiteste Ecke vom Drehpunkt (0,141 m)
 JOY_TIMEOUT = 0.5   # s: kommt so lange kein Joystick-Signal vom Handy, bleibt das Auto stehen (Totmann)
 TEST = [(0.4, 0, 0.7), (0, 0, 0.3), (-0.4, 0, 0.7), (0, 0, 0.3), (0, 0.4, 0.7), (0, 0, 0.3), (0, -0.4, 0.7), (0, 0, 0.3)]
 TAKT = 0.02   # 50 Hz wie auf dem ESP32
@@ -362,6 +366,22 @@ class Auto:
             self.vorne_letzt = frei
         return frei
 
+    def freiraum(self):
+        """Luecke zum naechsten Hindernis (m) mit den Auto-Massen, aus dem letzten Scan (LiDAR-Koordinaten, x vorne, y links):
+        vorne = Stossstange vorne bis Hindernis in der Fahrspur, hinten = Heck bis Hindernis, dreh = Abstand der
+        Auto-Ecken zum naechsten Punkt beim Drehen auf der Stelle. 9.9 = nichts gesehen. Der A3 sieht unter 15 cm nichts."""
+        sc = self.lid.letzter_scan
+        if not sc or len(sc[0]) == 0:
+            return 9.9, 9.9, 9.9
+        a, d = np.radians(np.asarray(sc[0], np.float64)), np.asarray(sc[1], np.float64)
+        ok = d > 0.05
+        x, y = d[ok] * np.cos(a[ok]), d[ok] * np.sin(a[ok])
+        spur = np.abs(y) < SEITE + 0.03
+        vo = x[spur & (x > VORNE_LIDAR)] - VORNE_LIDAR
+        hi = -HINTEN_LIDAR - x[spur & (x < -HINTEN_LIDAR)]
+        r = np.hypot(x + LIDAR_VOR_DREHPUNKT, y) - ECKE_RADIUS
+        return (float(vo.min()) if len(vo) else 9.9, float(hi.min()) if len(hi) else 9.9, float(r.min()) if len(r) else 9.9)
+
     def modell_weg(self, pl, pr, dt):
         """Weg aus der PWM schaetzen (wie der Regler: Tempo = (PWM - U0) * KV), mit Vorzeichen."""
         hw = self.ctl.hw
@@ -380,13 +400,27 @@ class Auto:
             v, w, t = self.joy
             if jetzt - t > JOY_TIMEOUT:
                 v, w = 0.0, 0.0
-            # vor Hindernissen langsamer werden (Bremsweg), ab STOP_ABSTAND nicht mehr vorwaerts
-            if v > 0 and 0 < frei < hw.stopAbstand + 0.6:
-                v = min(v, max(0.0, (frei - hw.stopAbstand) / 0.6))
-            if v <= 0 and self.joy[0] > 0 and 0 < frei < hw.stopAbstand + 0.05:
-                self.app_info = "Hindernis vorne (%.2f m): nur drehen oder rueckwaerts" % frei
-            else:
-                self.app_info = "Karte scannen: mit dem Joystick fahren"
+            # Kollisionsvermeidung mit den echten Auto-Massen: vorwaerts, rueckwaerts und Drehen getrennt pruefen
+            vo, hi, dr = self.freiraum()
+            stop_v = max(0.05, hw.stopAbstand - VORNE_LIDAR)   # Abstand Stossstange - Hindernis, ab dem nicht mehr vorwaerts
+            info = []
+            if v > 0:
+                vmax = 1.0 if vo > stop_v + 0.5 else max(0.0, (vo - stop_v) / 0.5)
+                if 0 < frei < hw.stopAbstand:     # alter Kegel-Test (sieht auch knapp neben der Spur)
+                    vmax = 0.0
+                if vmax < v:
+                    v = vmax
+                    info.append("vorne %.2f m" % vo)
+            elif v < 0:
+                vmax = 1.0 if hi > 0.10 + 0.4 else max(0.0, (hi - 0.10) / 0.4)
+                if vmax < -v:
+                    v = -vmax
+                    info.append("hinten %.2f m" % hi)
+            if w != 0 and dr < 0.03:
+                w = 0.0
+                info.append("zum Drehen zu eng (%.2f m)" % max(0.0, dr))
+            self.app_info = ("Hindernis: " + ", ".join(info) + " (Joystick: andere Richtung)") if info \
+                else "Karte scannen: mit dem Joystick fahren"
             L, R = v - w * hw.handDreh, v + w * hw.handDreh
             m = max(1.0, abs(L), abs(R))
             def pwm(x):
@@ -418,7 +452,9 @@ class Auto:
         else:                # Flaggen abfahren
             try:
                 while True:
-                    self.nav = self.zur_steuerung.get_nowait()
+                    m = self.zur_steuerung.get_nowait()
+                    if m[0] == "nav":   # alte "pose"-Meldungen (vom Standort pruefen) ueberspringen
+                        self.nav = m
             except queue.Empty:
                 pass
             if self.nav is None or jetzt - self.nav[5] > 0.6:
@@ -457,7 +493,16 @@ class Auto:
                     self.befehl(self.befehle.get_nowait())
             except queue.Empty:
                 pass
-            self.schritt()
+            try:
+                self.schritt()
+            except Exception:
+                import traceback
+                self.hw.motoren(0, 0)
+                aus("FEHLER im Programm (Auto angehalten, Programm laeuft weiter):\n" + traceback.format_exc())
+                try:
+                    self.stop("Programmfehler, siehe journalctl")
+                except Exception:
+                    self.mode = 0
             naechst += TAKT
             warte = naechst - time.monotonic()
             if warte > 0:
