@@ -1,2 +1,50 @@
-# AUTOO
-AUTOAUTO
+# Auto 2026 – LiDAR-Auto mit Raspberry Pi
+
+Programm für das selbst gebaute LiDAR-Auto (Raspberry Pi 4 B, RPLIDAR A3, L298N).
+Wettbewerb: Freitag 04.12.2026, 14:00.
+
+## Auf den Pi holen (statt USB-Stick)
+
+Pi ist im Internet (iPhone-Hotspot), dann:
+
+```
+sudo apt install -y git
+git clone https://github.com/Reckemonti/AUTOO ~/Auto2026_Pi
+cd ~/Auto2026_Pi
+bash installieren.sh
+sudo reboot
+```
+
+## Neue Version holen
+
+```
+cd ~/Auto2026_Pi && git pull && sudo systemctl restart auto2026
+```
+
+Wurde `einstellungen.h` auf dem Pi geändert und `git pull` meldet einen Konflikt:
+`git stash && git pull && git stash pop`.
+
+## Doku (Ordner `doku/`)
+
+| Datei | Inhalt |
+|---|---|
+| `Pi_einrichten.pdf` | Pi einrichten, Schritt für Schritt |
+| `KI_Info_Pi_Einrichten.md` / `.pdf` | Infos für eine KI, die beim Einrichten hilft (als Ganzes in den Chat geben) |
+| `Auto2026_Anleitung_v5.pdf` | Inbetriebnahme, Wettbewerb, Karte scannen, Flaggen |
+| `Auto2026_v5_Pi_Anschlussplan.pdf` / `.png` | Verdrahtung |
+| `Auto2026_Simulation_v5.html` | Simulation im Browser |
+
+## Programm
+
+| Datei | Inhalt |
+|---|---|
+| `auto2026.py` | Hauptprogramm, Webserver Port 8080 (Handy-App) |
+| `einstellungen.h` | alle Einstellungen |
+| `regler.h`, `regler_lib.cpp`, `regler_py.py` | Fahrregler (C++, wird automatisch übersetzt) |
+| `lidar_a3.py` | Treiber RPLIDAR A3 |
+| `hardware.py` | Motoren und Taster (lgpio) |
+| `karte.py`, `navi.py` | Karte scannen und Flaggen abfahren |
+| `anzeige.html` | Handy-App |
+| `installieren.sh` | installiert alles, Autostart-Dienst `auto2026` |
+
+Fehler bitte mit der Ausgabe von `journalctl -u auto2026 -n 80` an Nico.

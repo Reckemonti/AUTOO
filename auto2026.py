@@ -1,0 +1,461 @@
+#!/usr/bin/env python3
+"""Auto 2026 - Raspberry Pi 4 - Hauptprogramm (Version 5)
+
+Gleiche Fahrlogik wie das ESP32-Programm v4 (regler.h unveraendert, in der Simulation getestet), neu auf dem Pi:
+- RPLIDAR A3 ueber den USB-Adapter (/dev/ttyUSB0)
+- L298N an den GPIOs des Pi (Pins in einstellungen.h)
+- Karte (SLAM) und Live-Anzeige im Browser: http://<Pi>:8080
+- Start/Stop: Taster an GPIO 17, Knopf im Browser, oder Befehl im Terminal
+
+Aufruf: python3 auto2026.py [--port /dev/ttyUSB0] [--web 8080]
+Befehle im Terminal: go, stop, s, sensor, mot, log  (oder im Browser)
+Alle Einstellungen: einstellungen.h
+"""
+import argparse
+import multiprocessing as mp
+import os
+import queue
+import signal
+import sys
+import threading
+import time
+
+import numpy as np
+
+HIER = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HIER)
+
+from regler_py import Regler          # noqa: E402
+from hardware import Hardware         # noqa: E402
+from lidar_a3 import LidarA3          # noqa: E402
+import karte                          # noqa: E402
+import navi                           # noqa: E402
+
+MODI = ["bereit", "Countdown", "Fahrt", "Motortest", "Sensoranzeige", "Karte scannen (von Hand)", "Flaggen abfahren"]
+JOY_TIMEOUT = 0.5   # s: kommt so lange kein Joystick-Signal vom Handy, bleibt das Auto stehen (Totmann)
+TEST = [(0.4, 0, 0.7), (0, 0, 0.3), (-0.4, 0, 0.7), (0, 0, 0.3), (0, 0.4, 0.7), (0, 0, 0.3), (0, -0.4, 0.7), (0, 0, 0.3)]
+TAKT = 0.02   # 50 Hz wie auf dem ESP32
+
+
+def aus(*a):
+    print(*a, flush=True)
+
+
+def scan_min(a, d, mitte, halb):
+    """kleinster gueltiger Abstand im Bereich mitte +- halb (Grad), 0 = nichts"""
+    if a is None or len(a) == 0:
+        return 0.0
+    w = np.abs((a - mitte + 180.0) % 360.0 - 180.0)
+    m = (w <= halb) & (d > 0)
+    return float(d[m].min()) if m.any() else 0.0
+
+
+class Auto:
+    def __init__(self, port, web):
+        self.ctl = Regler()
+        hw = self.ctl.hw
+        self.hw = Hardware(hw)
+        self.lid = LidarA3(port, hw.lidarWinkel, hw.lidarHz)
+        self.befehle = mp.Queue()
+        self.zur_karte = mp.Queue(maxsize=30)
+        self.zur_steuerung = mp.Queue(maxsize=5)
+        self.karte = mp.Process(target=karte.prozess, args=(self.zur_karte, self.befehle, 0.065, web, self.zur_steuerung,
+                                                           hw.flaggeRadius), daemon=True)
+        self.joy = (0.0, 0.0, 0.0)      # v, w, Zeit des letzten Joystick-Signals
+        self.odo_modell = 0.0           # Weg aus der PWM (fuer die Karte beim Fahren von Hand / Flaggen)
+        self.nav = None                 # letzte Lage + Weg vom Karten-Prozess
+        self.app_info = ""
+        self.mode = 0
+        self.mode_t = 0.0
+        self.test_i = 0
+        self.t_start = 0.0
+        self.pwm = (0.0, 0.0)
+        self.sw_gesehen = 0
+        self.info_alt = ""
+        self.summer_bis = 0.0
+        self.taste_t = 0.0
+        self.log = []
+        self.wechsel_txt = []
+        self.ordner = ""
+        self.protokoll = None
+        self.protokoll_pfad = ""
+        self.umdr_alt = 0
+        self.t_status = 0.0
+        self.t_sensor = 0.0
+        self.letzter_grund = ""
+
+    # ---------------- Hilfen ----------------
+    def an_karte(self, m):
+        try:
+            self.zur_karte.put_nowait(m)
+        except queue.Full:
+            pass
+
+    def zeit(self):
+        return time.monotonic() - self.t_start if self.mode == 2 else 0.0
+
+    def ausgabe(self, txt):
+        aus(txt)
+        if self.protokoll:
+            self.protokoll.write(txt + "\n")
+            self.protokoll.flush()
+
+    def status(self):
+        z = self.ctl.zustand()
+        sc = self.lid.letzter_scan
+        a, d = sc if sc else (None, None)
+        leg = z["leg"]
+        return {
+            "modus": MODI[self.mode], "phase": z["phaseName"], "etappe": leg,
+            "etappe_name": self.ctl.route[leg]["name"] if 0 <= leg < len(self.ctl.route) else "",
+            "info": z["info"] if self.mode == 2 else (self.app_info or self.letzter_grund or "bereit"),
+            "zeit": self.zeit(), "lidar_ok": self.lid.lebt(self.ctl.hw.lidarTimeout), "lidar_hz": self.lid.hz,
+            "lidar_punkte": self.lid.punkte_pro_umdrehung, "vorne": scan_min(a, d, 0, 15), "links": scan_min(a, d, 90, 5),
+            "rechts": scan_min(a, d, 270, 5), "hdg": z["hdg"], "soll": z["cmdHdg"], "pwm": list(self.pwm),
+            "wechsel": self.wechsel_txt[-10:], "protokoll_datei": self.protokoll_pfad,
+            "fahrt_ordner": self.ordner,
+        }
+
+    def sensor_zeile(self):
+        s = self.status()
+        z = self.ctl.zustand()
+        return ("LiDAR %.1f Hz | Punkte/Umdr. %d | verloren %d | vorne %.2f | links %.2f | rechts %.2f m | Drehrate %.2f Grad/s | "
+                "Richtung %.1f Grad" % (self.lid.hz, self.lid.punkte_pro_umdrehung, self.lid.verloren, s["vorne"], s["links"],
+                                       s["rechts"], z["rate"], z["hdg"]))
+
+    # ---------------- Befehle ----------------
+    def befehl(self, c):
+        if isinstance(c, tuple):        # Joystick vom Handy
+            if c[0] == "fahr" and self.mode == 5:
+                self.joy = (max(-1.0, min(1.0, c[1])), max(-1.0, min(1.0, c[2])), time.monotonic())
+            return
+        c = c.strip().lower()
+        if not c:
+            return
+        if c == "go":
+            self.start()
+        elif c == "stop":
+            self.stop("Befehl")
+        elif c == "s":
+            z = self.ctl.zustand()
+            aus("Modus %s | Phase %s | Etappe %d | LiDAR %s %.1f Hz | Richtung %.1f | %s" % (
+                MODI[self.mode], z["phaseName"], z["leg"], "ok" if self.lid.lebt(self.ctl.hw.lidarTimeout) else "KEINE DATEN",
+                self.lid.hz, z["hdg"], z["info"]))
+        elif c == "sensor":
+            self.mode = 4
+        elif c == "mot":
+            if self.mode in (1, 2):
+                aus("Motortest nicht waehrend der Fahrt.")
+                return
+            self.mode, self.test_i, self.mode_t = 3, 0, time.monotonic()
+            aus("Motortest: links vor, links zurueck, rechts vor, rechts zurueck ...")
+        elif c == "log":
+            self.log_ausgeben()
+        elif c == "hand":
+            if self.mode not in (0, 4):
+                aus("Erst STOP, dann Karte scannen.")
+                return
+            if not self.lid.lebt(self.ctl.hw.lidarTimeout):
+                self.letzter_grund = "LiDAR liefert keine Daten"
+                return
+            self.mode, self.joy, self.app_info = 5, (0.0, 0.0, 0.0), "Karte scannen: mit dem Joystick fahren"
+            aus(self.app_info)
+        elif c == "flaggen":
+            if self.mode not in (0, 4):
+                aus("Erst STOP, dann Flaggen abfahren.")
+                return
+            if not self.lid.lebt(self.ctl.hw.lidarTimeout):
+                self.letzter_grund = "LiDAR liefert keine Daten"
+                return
+            self.mode, self.nav, self.app_info = 6, None, "Flaggen abfahren: Weg wird geplant"
+            self.an_karte(("nav", True))
+            aus(self.app_info)
+        else:
+            aus("Befehle: go (Start), stop, s (Zustand), sensor (LiDAR laufend, stop beendet), mot (Motortest, aufbocken!), log")
+
+    def start(self):
+        if not self.lid.lebt(self.ctl.hw.lidarTimeout):
+            aus("START ABGELEHNT: LiDAR liefert keine Daten (mit 'sensor' pruefen).")
+            self.letzter_grund = "START ABGELEHNT: LiDAR liefert keine Daten"
+            return
+        self.mode, self.mode_t = 1, time.monotonic()
+        self.log, self.wechsel_txt, self.sw_gesehen, self.letzter_grund = [], [], 0, ""
+        self.ordner = os.path.join(HIER, "fahrten", time.strftime("%Y-%m-%d_%H%M%S"))
+        os.makedirs(self.ordner, exist_ok=True)
+        self.protokoll_pfad = os.path.join(self.ordner, "protokoll.txt")
+        self.protokoll = open(self.protokoll_pfad, "w")
+        self.an_karte(("reset",))
+        self.ausgabe("Start in 3 s. Auto nicht beruehren!")
+
+    def stop(self, why):
+        war_fahrt = self.mode == 2
+        if self.mode == 6:
+            self.an_karte(("nav", False))
+        self.mode = 0
+        self.app_info = ""
+        self.hw.motoren(0, 0)
+        self.pwm = (0.0, 0.0)
+        self.hw.led(False)
+        self.letzter_grund = "STOP: " + why
+        self.ausgabe("STOP: %s" % why)
+        if war_fahrt:
+            self.fahrt_ende()
+
+    def fahrt_ende(self):
+        self.log_ausgeben(datei_only=True)
+        self.an_karte(("speichern", self.ordner))
+        if self.protokoll:
+            self.protokoll.close()
+            self.protokoll = None
+        aus("Protokoll und Karte gespeichert in %s" % self.ordner)
+
+    def log_ausgeben(self, datei_only=False):
+        zeilen = ["--- Protokoll: %d Eintraege, Etappenwechsel %d ---" % (len(self.log), len(self.wechsel_txt))]
+        zeilen += self.wechsel_txt
+        zeilen.append("   Zeit Phase       E M | Richtung  soll | quer | PWM L  PWM R | vorne  links rechts")
+        for r in self.log:
+            zeilen.append("%7.1f %-11s %d %d | %7.1f %6.1f | %5.2f | %5.2f %5.2f | %5.2f %5.2f %5.2f" % r)
+        zeilen.append("--- Ende Protokoll ---")
+        if datei_only and self.ordner:
+            with open(os.path.join(self.ordner, "fahrtlog.txt"), "w") as f:
+                f.write("\n".join(zeilen) + "\n")
+        else:
+            for z in zeilen:
+                aus(z)
+
+    # ---------------- Hauptschleife ----------------
+    def schritt(self):
+        jetzt = time.monotonic()
+        a, d = self.lid.holen()   # immer abholen, damit sich nichts staut
+        # Taster (gegen GND): Start bzw. Stop, 1 s entprellt
+        if self.hw.taste() and jetzt - self.taste_t > 1.0:
+            self.taste_t = jetzt
+            if self.mode in (1, 2, 3, 5, 6):
+                self.stop("Taste")
+            else:
+                self.start()
+        self.hw.summer(jetzt < self.summer_bis)
+        # neue Umdrehung -> an die Karte
+        if self.lid.umdrehungen != self.umdr_alt and self.lid.letzter_scan is not None:
+            self.umdr_alt = self.lid.umdrehungen
+            sa, sd = self.lid.letzter_scan
+            z = self.ctl.zustand()
+            modus = {2: "wettbewerb", 5: "hand", 6: "flaggen"}.get(self.mode, "bereit")
+            if modus == "wettbewerb":
+                hdg, odo = z["hdg"], z["odo"]
+            elif modus in ("hand", "flaggen"):
+                hdg, odo = None, self.odo_modell
+            else:
+                hdg, odo = None, None
+            self.an_karte(("scan", sa, sd, hdg, odo, modus))
+        if jetzt - self.t_status > 0.2:
+            self.t_status = jetzt
+            self.an_karte(("status", self.status()))
+
+        if self.mode == 1:   # Countdown 3 s, LED blinkt
+            self.hw.led(int(jetzt / 0.15) % 2 == 0)
+            if jetzt - self.mode_t > 3.0:
+                self.mode = 2
+                self.t_start = jetzt
+                self.t_letzt = jetzt
+                self.lid.t_umdrehung = max(self.lid.t_umdrehung, jetzt - 0.2)
+                self.ctl.reset()
+                self.hw.led(True)
+            return
+        if self.mode == 3:
+            l, r, dauer = TEST[self.test_i]
+            self.hw.motoren(l, r)
+            self.pwm = (l, r)
+            if jetzt - self.mode_t > dauer:
+                self.mode_t = jetzt
+                self.test_i += 1
+                if self.test_i >= len(TEST):
+                    self.hw.motoren(0, 0)
+                    self.pwm = (0.0, 0.0)
+                    self.mode = 0
+                    aus("Motortest fertig.")
+            return
+        if self.mode == 4:
+            if jetzt - self.t_sensor > 0.3:
+                self.t_sensor = jetzt
+                aus(self.sensor_zeile())
+            return
+        if self.mode in (5, 6):
+            self.app_schritt(jetzt)
+            return
+        if self.mode != 2:
+            self.hw.motoren(0, 0)
+            return
+
+        # ---- Fahrt ----
+        if not self.lid.lebt(self.ctl.hw.lidarTimeout):
+            self.ctl.fault("LiDAR liefert keine Umdrehung")
+            self.stop("STOERUNG: LiDAR liefert keine Umdrehung (> %.1f s)" % self.ctl.hw.lidarTimeout)
+            return
+        t = jetzt - self.t_start
+        dt = min(0.1, jetzt - self.t_letzt)
+        self.t_letzt = jetzt
+        pl, pr = self.ctl.step(dt, t, a, d)
+        self.hw.motoren(pl, pr)
+        self.pwm = (pl, pr)
+        z = self.ctl.zustand()
+        while self.sw_gesehen < min(z["swCount"], 16):   # Etappenwechsel: wichtigste Zeile fuer die Probefahrt
+            w = self.ctl.wechsel(self.sw_gesehen)
+            self.sw_gesehen += 1
+            r = self.ctl.route[w["leg"]]
+            txt = ">>> %6.1fs Etappe %d fertig (geschaetzter Weg %.1f m, Fenster %.1f .. %.1f m): %s" % (
+                w["t"], w["leg"], w["odo"], r["min"], r["max"], w["why"])
+            self.wechsel_txt.append(txt)
+            self.ausgabe(txt)
+        if z["info"] != self.info_alt:
+            self.info_alt = z["info"]
+            self.ausgabe("%6.1fs %s" % (t, z["info"]))
+            self.summer_bis = jetzt + 0.03
+        if not self.log or t - self.log[-1][0] >= 0.6:
+            self.log.append((t, z["phaseName"], z["leg"], z["mode"], z["hdg"], z["cmdHdg"], z["lat"], pl, pr,
+                             z["front"], z["links"], z["rechts"]))
+        if z["phaseName"] == "STOERUNG":
+            self.stop(z["info"])
+        elif z["phaseName"] == "ZIEL":
+            self.hw.motoren(0, 0)
+            self.pwm = (0.0, 0.0)
+            self.mode = 0
+            self.hw.led(False)
+            self.letzter_grund = "ZIEL nach %.1f s" % t
+            self.ausgabe("ZIEL nach %.1f s" % t)
+            self.fahrt_ende()
+        elif t > self.ctl.hw.fahrzeitMax:
+            self.stop("5 Minuten vorbei")
+
+    # ---------------- Handy-App: von Hand fahren, Flaggen abfahren ----------------
+    def vorne_frei(self):
+        """Kleinster Abstand vorne (+-25 Grad) in m. Naeher als 0,15 m misst der A3 nichts: war vorne eben noch etwas
+        nah (< 0,5 m) und ist jetzt nichts mehr zu sehen, gilt es als blockiert (sonst wuerde das Auto weiterfahren)."""
+        sc = self.lid.letzter_scan
+        frei = scan_min(sc[0], sc[1], 0, 25) if sc else 0.0
+        letzt = getattr(self, "vorne_letzt", 0.0)
+        if frei == 0.0 and 0 < letzt < 0.5:
+            frei = 0.01
+        else:
+            self.vorne_letzt = frei
+        return frei
+
+    def modell_weg(self, pl, pr, dt):
+        """Weg aus der PWM schaetzen (wie der Regler: Tempo = (PWM - U0) * KV), mit Vorzeichen."""
+        hw = self.ctl.hw
+        v = lambda p: (1 if p >= 0 else -1) * max(0.0, abs(p) - hw.u0) * hw.kV
+        self.odo_modell += (v(pl) + v(pr)) / 2 * dt
+
+    def app_schritt(self, jetzt):
+        hw = self.ctl.hw
+        dt = min(0.1, jetzt - getattr(self, "t_app", jetzt))
+        self.t_app = jetzt
+        if not self.lid.lebt(hw.lidarTimeout):
+            self.stop("STOERUNG: LiDAR liefert keine Umdrehung")
+            return
+        frei = self.vorne_frei()
+        if self.mode == 5:   # Joystick: v vorwaerts, w nach links
+            v, w, t = self.joy
+            if jetzt - t > JOY_TIMEOUT:
+                v, w = 0.0, 0.0
+            # vor Hindernissen langsamer werden (Bremsweg), ab STOP_ABSTAND nicht mehr vorwaerts
+            if v > 0 and 0 < frei < hw.stopAbstand + 0.6:
+                v = min(v, max(0.0, (frei - hw.stopAbstand) / 0.6))
+            if v <= 0 and self.joy[0] > 0 and 0 < frei < hw.stopAbstand + 0.05:
+                self.app_info = "Hindernis vorne (%.2f m): nur drehen oder rueckwaerts" % frei
+            else:
+                self.app_info = "Karte scannen: mit dem Joystick fahren"
+            L, R = v - w * hw.handDreh, v + w * hw.handDreh
+            m = max(1.0, abs(L), abs(R))
+            def pwm(x):
+                x /= m
+                return 0.0 if abs(x) < 0.05 else (1 if x > 0 else -1) * (hw.u0 + abs(x) * (hw.handPwmMax - hw.u0))
+            pl, pr = pwm(L), pwm(R)
+        else:                # Flaggen abfahren
+            try:
+                while True:
+                    self.nav = self.zur_steuerung.get_nowait()
+            except queue.Empty:
+                pass
+            if self.nav is None or jetzt - self.nav[5] > 0.6:
+                pl, pr, self.app_info = 0.0, 0.0, "wartet auf die Ortung in der Karte"
+            else:
+                _, pose, pfad, idx, n, _ = self.nav
+                if n == 0:
+                    self.stop("Keine Flaggen gesetzt")
+                    return
+                if idx >= n:
+                    self.stop("Alle %d Flaggen erreicht" % n)
+                    self.letzter_grund = "ZIEL: alle %d Flaggen erreicht" % n
+                    return
+                if not pfad:
+                    pl, pr, info = 0.0, 0.0, "kein Weg zur Flagge %d" % (idx + 1)
+                else:
+                    pl, pr, info = navi.folgen(pose, pfad, {"u0": hw.u0, "kV": hw.kV, "tempo": hw.navTempo,
+                                                           "dreh_pwm": hw.navDrehPwm, "stop": hw.stopAbstand}, frei)
+                self.app_info = "Flagge %d von %d: %s" % (idx + 1, n, info)
+        self.hw.motoren(pl, pr)
+        self.pwm = (pl, pr)
+        self.modell_weg(pl, pr, dt)
+
+    def lauf(self):
+        self.karte.start()
+        try:
+            self.lid.start()
+        except Exception as e:
+            aus("LiDAR startet nicht (%s). Ist der USB-Adapter eingesteckt? Port mit --port angeben." % e)
+            raise
+        aus("Auto2026 v5 (Raspberry Pi) bereit. Taster = Start. Anzeige: http://<Pi>:8080  ('hilfe' fuer Befehle)")
+        if sys.stdin and sys.stdin.isatty():
+            threading.Thread(target=self._stdin, daemon=True).start()
+        naechst = time.monotonic()
+        while True:
+            try:
+                while True:
+                    self.befehl(self.befehle.get_nowait())
+            except queue.Empty:
+                pass
+            self.schritt()
+            naechst += TAKT
+            warte = naechst - time.monotonic()
+            if warte > 0:
+                time.sleep(warte)
+            else:
+                naechst = time.monotonic()   # zu langsam: nicht aufholen
+
+    def _stdin(self):
+        for zeile in sys.stdin:
+            self.befehle.put(zeile)
+
+    def beenden(self):
+        try:
+            self.hw.aus()
+        finally:
+            self.lid.stop()
+            try:
+                self.zur_karte.put(("ende",), timeout=0.5)
+            except Exception:
+                pass
+            if self.karte.is_alive():
+                self.karte.join(1.0)
+                if self.karte.is_alive():
+                    self.karte.terminate()
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--port", default="/dev/ttyUSB0")
+    p.add_argument("--web", type=int, default=8080)
+    arg = p.parse_args()
+    auto = Auto(arg.port, arg.web)
+    signal.signal(signal.SIGTERM, lambda *a: (_ for _ in ()).throw(KeyboardInterrupt()))
+    try:
+        auto.lauf()
+    except KeyboardInterrupt:
+        aus("Programm beendet.")
+    finally:
+        auto.beenden()
+
+
+if __name__ == "__main__":
+    main()

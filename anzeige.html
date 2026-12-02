@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Auto 2026</title>
+<style>
+  :root { --bg:#111418; --fl:#1c2128; --fl2:#262c35; --tx:#e8eaed; --mu:#9aa0a6; --gr:#2e7d32; --rt:#c62828; --bl:#1565c0; --ge:#f9a825; --ak:#f2a23a; }
+  * { box-sizing:border-box; }
+  html, body { overflow-x:hidden; margin:0; background:var(--bg); color:var(--tx); font:15px/1.35 system-ui, sans-serif; }
+  header { padding:10px max(16px, env(safe-area-inset-right)) 10px max(16px, env(safe-area-inset-left)); display:flex; justify-content:space-between; align-items:center; background:var(--fl); gap:10px; }
+  header b { font-size:18px; }
+  #verb { font-size:13px; color:var(--mu); }
+  header { flex-wrap:wrap; }
+  .tabs { display:flex; gap:6px; order:3; width:100%; }
+  .tabs button { flex:1; background:var(--fl2); color:var(--tx); font:600 14px system-ui; border:0; border-radius:20px; padding:8px 12px; }
+  .tabs button.an { background:var(--ak); color:#1b1206; }
+  main { padding:12px max(16px, env(safe-area-inset-right)) 24px max(16px, env(safe-area-inset-left)); display:grid; gap:12px; grid-template-columns:1fr; max-width:1100px; margin:auto; }
+  @media (min-width:900px) { main { grid-template-columns:2fr 1fr; } }
+  .karte { background:#fff; border-radius:8px; width:100%; aspect-ratio:1 / 1; touch-action:none; display:block; }
+  .box { background:var(--fl); border-radius:8px; padding:12px; display:grid; gap:8px; }
+  .reihe { display:grid; grid-template-columns:repeat(3, 1fr); gap:8px; }
+  .reihe2 { display:grid; grid-template-columns:repeat(2, 1fr); gap:8px; }
+  button { font:600 16px system-ui; border:0; border-radius:8px; padding:14px 6px; color:#fff; background:var(--fl2); }
+  button:focus-visible { outline:2px solid var(--ak); outline-offset:2px; }
+  .gruen { background:var(--gr); } .rot { background:var(--rt); } .blau { background:var(--bl); }
+  button.an { background:var(--ak); color:#1b1206; }
+  .stop { background:var(--rt); font-size:20px; padding:18px 6px; }
+  table { width:100%; border-collapse:collapse; }
+  td { padding:3px 0; vertical-align:top; } td:first-child { color:var(--mu); width:42%; }
+  #info { font-weight:600; color:var(--ge); }
+  #meldung { color:#81c995; font-size:14px; min-height:1.2em; }
+  #wechsel { font-size:13px; white-space:pre-wrap; color:var(--mu); }
+  a { color:#8ab4f8; }
+  .klein { font-size:12px; color:var(--mu); }
+  .joy { position:relative; width:min(78vw, 260px); aspect-ratio:1 / 1; margin:4px auto; border-radius:50%; background:radial-gradient(circle, #2b323c 0 60%, #20262e 61%); border:2px solid #3a434f; touch-action:none; }
+  .joy i { position:absolute; left:50%; top:50%; width:34%; aspect-ratio:1 / 1; margin:-17% 0 0 -17%; border-radius:50%; background:var(--ak); box-shadow:0 2px 10px #0008; }
+  .joy span { position:absolute; font-size:12px; color:var(--mu); }
+  label.sl { display:grid; grid-template-columns:1fr auto; gap:4px 8px; font-size:14px; }
+  label.sl input { grid-column:1 / -1; width:100%; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<header>
+  <b>Auto 2026</b>
+  <div class="tabs" role="tablist">
+    <button id="t-wett" class="an">Wettbewerb</button><button id="t-hand">Karte scannen</button><button id="t-flag">Flaggen</button>
+  </div>
+  <span id="verb">verbinde …</span>
+</header>
+<main>
+  <div>
+    <canvas id="c" class="karte" width="900" height="900"></canvas>
+    <div class="klein">Schwarz = Wand, weiss = frei, grau = unbekannt, rot = LiDAR jetzt, blau = gefahrener Weg, gelb = geplanter Weg, orange Fähnchen = Flaggen. Zwei Finger / Mausrad = zoomen, Doppeltipp = alles zeigen.</div>
+  </div>
+  <div style="display:grid; gap:12px; align-content:start">
+    <div id="meldung" aria-live="polite"></div>
+
+    <!-- Wettbewerb -->
+    <div class="box" id="p-wett">
+      <div class="reihe"><button id="go" class="gruen">Start</button><button class="stop">STOP</button><button id="mot" class="blau">Motortest</button></div>
+      <div class="klein">Fährt den Parcours mit dem getesteten Regler (wie ESP32 v4). Die Karte wird dabei neu aufgezeichnet.</div>
+    </div>
+
+    <!-- Karte scannen -->
+    <div class="box" id="p-hand" hidden>
+      <div class="reihe2"><button id="hand" class="gruen">Von Hand fahren</button><button class="stop">STOP</button></div>
+      <div class="joy" id="joy" aria-label="Joystick"><span style="top:6px;left:50%;transform:translateX(-50%)">vor</span><span style="bottom:6px;left:50%;transform:translateX(-50%)">zurück</span><span style="left:8px;top:50%;transform:translateY(-50%)">links</span><span style="right:8px;top:50%;transform:translateY(-50%)">rechts</span><i id="knopf"></i></div>
+      <label class="sl"><span>Tempo</span><b id="tempoV">60 %</b><input type="range" id="tempo" min="20" max="100" step="5" value="60"></label>
+      <div class="reihe"><button id="k-neu">Neue Karte</button><button id="k-speichern" class="blau">Speichern</button><button id="k-laden">Laden</button></div>
+      <div class="klein">«Von Hand fahren» drücken, dann mit dem Joystick langsam durch alle Räume fahren. Loslassen = Auto hält. Vor Hindernissen näher als 30 cm fährt es nicht weiter vorwärts. Am Schluss «Speichern»: die Karte wird beim nächsten Einschalten automatisch geladen. Neue Karte = das Auto steht jetzt am Startpunkt.</div>
+    </div>
+
+    <!-- Flaggen -->
+    <div class="box" id="p-flag" hidden>
+      <div class="reihe2"><button id="m-flagge" class="an">Tippen = Flagge</button><button id="m-standort">Tippen = Standort</button></div>
+      <div class="reihe"><button id="f-weg">Letzte weg</button><button id="f-alle">Alle weg</button><button id="f-speichern" class="blau">Speichern</button></div>
+      <div class="reihe2"><button id="abfahren" class="gruen">Flaggen abfahren</button><button class="stop">STOP</button></div>
+      <div id="flagliste" class="klein"></div>
+      <div class="klein">Auf der Karte tippen setzt die nächste Flagge (Reihenfolge = Nummer). Standort: zuerst auf die Stelle tippen, wo das Auto steht, dann in die Richtung, in die es schaut. Beim Abfahren plant das Auto den Weg um die Wände herum und fährt nur, wo die Karte frei ist.</div>
+    </div>
+
+    <div class="box">
+      <div id="info">–</div>
+      <table>
+        <tr><td>Modus</td><td id="modus">–</td></tr>
+        <tr><td>Phase / Etappe</td><td id="phase">–</td></tr>
+        <tr><td>LiDAR</td><td id="lidar">–</td></tr>
+        <tr><td>Abstand vorne / links / rechts</td><td id="abst">–</td></tr>
+        <tr><td>PWM links / rechts</td><td id="pwm">–</td></tr>
+        <tr><td>Karte</td><td id="karte">–</td></tr>
+      </table>
+      <div id="wechsel"></div>
+      <div class="klein"><a href="/protokoll" target="_blank">Fahrtprotokoll</a> · <a href="/karte.pgm">Karte der letzten Fahrt (PGM)</a></div>
+    </div>
+  </div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const c = $('c'), g = c.getContext('2d');
+let K = null, D = null, kimg = null, zoom = null, auto = true, reiter = 'wett', tippModus = 'flagge', standortA = null;
+
+const post = (url) => fetch(url, { method: 'POST' }).catch(() => {});
+const befehl = (x) => post('/befehl/' + x);
+document.querySelectorAll('.stop').forEach((b) => b.onclick = () => befehl('stop'));
+$('go').onclick = () => befehl('go');
+$('mot').onclick = () => { if ($('mot').dataset.ok) { delete $('mot').dataset.ok; $('mot').textContent = 'Motortest'; befehl('mot'); } else { $('mot').dataset.ok = 1; $('mot').textContent = 'Aufgebockt? Nochmals'; setTimeout(() => { delete $('mot').dataset.ok; $('mot').textContent = 'Motortest'; }, 4000); } };
+$('hand').onclick = () => befehl('hand');
+$('k-neu').onclick = () => befehl('karte_neu');
+$('k-speichern').onclick = $('f-speichern').onclick = () => befehl('karte_speichern');
+$('k-laden').onclick = () => befehl('karte_laden');
+$('f-weg').onclick = () => befehl('flagge_weg');
+$('f-alle').onclick = () => befehl('flaggen_weg');
+$('abfahren').onclick = () => befehl('flaggen');
+for (const [id, r] of [['t-wett', 'wett'], ['t-hand', 'hand'], ['t-flag', 'flag']]) $(id).onclick = () => {
+  reiter = r; for (const x of ['wett', 'hand', 'flag']) { $('p-' + x).hidden = x !== r; $('t-' + x).classList.toggle('an', x === r); }
+};
+$('m-flagge').onclick = () => { tippModus = 'flagge'; standortA = null; $('m-flagge').classList.add('an'); $('m-standort').classList.remove('an'); };
+$('m-standort').onclick = () => { tippModus = 'standort'; standortA = null; $('m-standort').classList.add('an'); $('m-flagge').classList.remove('an'); $('meldung').textContent = 'Tippe auf die Stelle, wo das Auto steht.'; };
+$('tempo').oninput = () => { $('tempoV').textContent = $('tempo').value + ' %'; };
+
+// ---- Joystick ----
+let joy = null;
+const joyEl = $('joy'), knopf = $('knopf');
+function joyPos(e) {
+  const r = joyEl.getBoundingClientRect(), R = r.width / 2;
+  let dx = (e.clientX - r.left - R) / (R * 0.75), dy = (e.clientY - r.top - R) / (R * 0.75);
+  const l = Math.hypot(dx, dy); if (l > 1) { dx /= l; dy /= l; }
+  knopf.style.transform = `translate(${dx * R * 0.75}px, ${dy * R * 0.75}px)`;
+  const f = +$('tempo').value / 100;
+  joy = { v: -dy * f, w: -dx * f };
+}
+joyEl.addEventListener('pointerdown', (e) => { joyEl.setPointerCapture(e.pointerId); joyPos(e); });
+joyEl.addEventListener('pointermove', (e) => { if (joy) joyPos(e); });
+const loslassen = () => { joy = null; knopf.style.transform = ''; for (let i = 0; i < 3; i++) setTimeout(() => post('/fahr?v=0&w=0'), i * 60); };
+joyEl.addEventListener('pointerup', loslassen); joyEl.addEventListener('pointercancel', loslassen);
+setInterval(() => { if (joy) post(`/fahr?v=${joy.v.toFixed(3)}&w=${joy.w.toFixed(3)}`); }, 100);
+
+// ---- Karte ----
+function kartenBild(k) {
+  const roh = atob(k.daten), im = g.createImageData(k.w, k.h);
+  for (let i = 0; i < k.h; i++) for (let j = 0; j < k.w; j++) {
+    const v = roh.charCodeAt(i * k.w + j), p = ((k.h - 1 - i) * k.w + j) * 4;   // Norden oben
+    const f = v === 2 ? 20 : v === 1 ? 255 : 200;
+    im.data[p] = im.data[p + 1] = im.data[p + 2] = f; im.data[p + 3] = 255;
+  }
+  const cv = document.createElement('canvas'); cv.width = k.w; cv.height = k.h;
+  cv.getContext('2d').putImageData(im, 0, 0); return cv;
+}
+function ansicht() {
+  if (!K) return { s: 40, ox: c.width / 2, oy: c.height / 2 };
+  if (auto || !zoom) {
+    const w = K.w * K.res, h = K.h * K.res, s = Math.min(c.width / w, c.height / h) * 0.95;
+    return { s, ox: (c.width - w * s) / 2 - K.x0 * s, oy: (c.height + h * s) / 2 + K.y0 * s };
+  }
+  return zoom;
+}
+function fahne(x, y, n, aktiv) {
+  g.strokeStyle = '#222'; g.lineWidth = 3; g.beginPath(); g.moveTo(x, y); g.lineTo(x, y - 34); g.stroke();
+  g.fillStyle = aktiv ? '#f9a825' : '#f2a23a'; g.beginPath(); g.moveTo(x, y - 34); g.lineTo(x + 26, y - 27); g.lineTo(x, y - 20); g.closePath(); g.fill();
+  g.fillStyle = '#111'; g.font = '700 20px system-ui'; g.fillText(n, x + 4, y - 38);
+}
+function zeichnen() {
+  g.fillStyle = '#c8c8c8'; g.fillRect(0, 0, c.width, c.height);
+  const v = ansicht(), X = (x) => v.ox + x * v.s, Y = (y) => v.oy - y * v.s;
+  if (K && kimg) { g.imageSmoothingEnabled = false; g.drawImage(kimg, X(K.x0), Y(K.y0 + K.h * K.res), K.w * K.res * v.s, K.h * K.res * v.s); }
+  if (!D) return;
+  const linie = (pts, farbe, b) => { if (pts.length < 2) return; g.strokeStyle = farbe; g.lineWidth = b; g.beginPath(); pts.forEach((p, i) => i ? g.lineTo(X(p[0]), Y(p[1])) : g.moveTo(X(p[0]), Y(p[1]))); g.stroke(); };
+  linie(D.pfad, '#1565c0', 3);
+  linie(D.nav_pfad || [], '#f9a825', 5);
+  g.fillStyle = '#e53935'; for (const p of D.punkte) g.fillRect(X(p[0]) - 2, Y(p[1]) - 2, 4, 4);
+  (D.flaggen || []).forEach((f, i) => fahne(X(f[0]), Y(f[1]), i + 1, i === D.nav_idx));
+  const [x, y, th] = D.pose, r = th * Math.PI / 180, L = Math.max(14, 0.25 * v.s);
+  g.save(); g.translate(X(x), Y(y)); g.rotate(-r);
+  g.fillStyle = '#2e7d32'; g.beginPath(); g.moveTo(L, 0); g.lineTo(-L * 0.6, L * 0.5); g.lineTo(-L * 0.6, -L * 0.5); g.closePath(); g.fill();
+  g.restore();
+  if (standortA) { g.fillStyle = '#2e7d32'; g.beginPath(); g.arc(X(standortA[0]), Y(standortA[1]), 9, 0, 7); g.fill(); }
+}
+function welt(e) {
+  const r = c.getBoundingClientRect(), v = ansicht();
+  const cx = (e.clientX - r.left) * c.width / r.width, cy = (e.clientY - r.top) * c.height / r.height;
+  return [(cx - v.ox) / v.s, (v.oy - cy) / v.s];
+}
+c.addEventListener('click', (e) => {
+  if (reiter !== 'flag') return;
+  const [x, y] = welt(e);
+  if (tippModus === 'flagge') post(`/flagge?x=${x.toFixed(2)}&y=${y.toFixed(2)}`);
+  else if (!standortA) { standortA = [x, y]; $('meldung').textContent = 'Jetzt in die Richtung tippen, in die das Auto schaut.'; zeichnen(); }
+  else { const th = Math.atan2(y - standortA[1], x - standortA[0]); post(`/standort?x=${standortA[0].toFixed(2)}&y=${standortA[1].toFixed(2)}&th=${th.toFixed(3)}`); standortA = null; }
+});
+c.addEventListener('wheel', (e) => {
+  e.preventDefault(); const v = ansicht(), f = e.deltaY < 0 ? 1.25 : 0.8;
+  const r = c.getBoundingClientRect(), mx = (e.clientX - r.left) * c.width / r.width, my = (e.clientY - r.top) * c.height / r.height;
+  zoom = { s: v.s * f, ox: mx - (mx - v.ox) * f, oy: my - (my - v.oy) * f }; auto = false; zeichnen();
+}, { passive: false });
+c.addEventListener('dblclick', () => { auto = true; zeichnen(); });
+let tp = null;
+c.addEventListener('touchstart', (e) => { if (e.touches.length === 2) tp = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY); });
+c.addEventListener('touchmove', (e) => {
+  if (e.touches.length !== 2 || !tp) return; e.preventDefault();
+  const d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY), f = d / tp; tp = d;
+  const v = ansicht(); zoom = { s: v.s * f, ox: c.width / 2 - (c.width / 2 - v.ox) * f, oy: c.height / 2 - (c.height / 2 - v.oy) * f }; auto = false; zeichnen();
+}, { passive: false });
+
+const f2 = (x) => (x > 0 ? x.toFixed(2) + ' m' : '–');
+let n = 0;
+async function holen() {
+  try {
+    const r = await fetch('/daten' + (n++ % 2 === 0 ? '?karte=1' : ''));
+    D = await r.json();
+    if (D.karte) { K = D.karte; kimg = kartenBild(K); }
+    const s = D.status || {};
+    $('verb').textContent = 'verbunden'; $('verb').style.color = '#81c995';
+    $('info').textContent = s.info || '–';
+    if (D.meldung && !standortA) $('meldung').textContent = D.meldung;
+    $('modus').textContent = s.modus || '–';
+    $('phase').textContent = s.modus === 'Fahrt' ? `${s.phase}, Etappe ${s.etappe}: ${s.etappe_name}` : '–';
+    $('lidar').textContent = s.lidar_ok ? `ok, ${(s.lidar_hz || 0).toFixed(1)} Hz, ${s.lidar_punkte} Punkte/Umdr.` : 'KEINE DATEN';
+    $('lidar').style.color = s.lidar_ok ? '' : '#ef5350';
+    $('abst').textContent = `${f2(s.vorne)} / ${f2(s.links)} / ${f2(s.rechts)}`;
+    $('pwm').textContent = s.pwm ? `${s.pwm[0].toFixed(2)} / ${s.pwm[1].toFixed(2)}` : '–';
+    $('karte').textContent = `${D.scans} Scans, Passung ${(D.guete * 100).toFixed(0)} %`;
+    $('wechsel').textContent = (s.wechsel || []).join('\n');
+    const fl = D.flaggen || [];
+    $('flagliste').textContent = fl.length ? fl.map((f, i) => `${i + 1}: ${f[0].toFixed(1)} / ${f[1].toFixed(1)} m${i === D.nav_idx ? '  ← nächste' : ''}`).join('\n') : 'Noch keine Flaggen.';
+    $('flagliste').style.whiteSpace = 'pre-wrap';
+    $('hand').classList.toggle('an', s.modus === 'Karte scannen (von Hand)');
+    $('abfahren').classList.toggle('an', s.modus === 'Flaggen abfahren');
+    zeichnen();
+  } catch (e) { $('verb').textContent = 'keine Verbindung'; $('verb').style.color = '#ef5350'; }
+  setTimeout(holen, 300);
+}
+holen();
+</script>
+</body>
+</html>

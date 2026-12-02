@@ -1,0 +1,480 @@
+"""Karte (SLAM) und Live-Anzeige im Browser. Laeuft als eigener Prozess, damit der Regler nie warten muss.
+
+SLAM: Raster 5 cm. Jede LiDAR-Umdrehung wird an die bisherige Karte angepasst (Suche ueber Verschiebung und Drehung,
+grob und dann fein), danach eingetragen (Treffer = belegt, Strahl davor = frei).
+Die Karte dient nur zum Ansehen und Speichern: der Regler faehrt weiter nur mit dem LiDAR-Bild (wie getestet).
+
+Anzeige: http://<Pi>:8080  (Handy im gleichen WLAN, oder WLAN «Auto2026» vom Pi selbst, siehe Anleitung).
+"""
+import base64
+import json
+import math
+import os
+import queue
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import numpy as np
+
+HIER = os.path.dirname(os.path.abspath(__file__))
+
+
+class Slam:
+    # Raster: x (Startrichtung, Gang) von -10 bis +100 m, y (quer) von -35 bis +35 m. Der Gang darf bis 85 m lang sein.
+    def __init__(self, x_min=-10.0, x_max=100.0, y_halb=35.0, res=0.05, lidar_x=0.065):
+        self.res = res
+        self.nx = int((x_max - x_min) / res)
+        self.ny = int(2 * y_halb / res)
+        self.cx = int(-x_min / res)          # Spalte von x = 0
+        self.cy = self.ny // 2               # Zeile von y = 0
+        self.lidar_x = lidar_x
+        self.reset()
+
+    def reset(self):
+        self.L = np.zeros((self.ny, self.nx), np.float32)     # log-odds: >0 belegt, <0 frei
+        self.S = np.zeros((self.ny, self.nx), np.float32)     # Treffer-Bild (weich) fuer die Anpassung
+        self.pose = np.zeros(3)                              # x, y (m), theta (rad); Start = 0, 0, 0
+        self.v = np.zeros(3)                                 # letzte Bewegung pro Umdrehung
+        self.pfad = [(0.0, 0.0)]
+        self.scans = 0
+        self.guete = 0.0
+        self.box = [self.cy, self.cy, self.cx, self.cx]   # benutzter Bereich (i0, i1, j0, j1)
+        self.letzte_punkte = np.zeros((0, 2), np.float32)
+        self.hdg_alt = None
+        self.odo_alt = None
+        self.flaggen = []
+
+    # ---- Hilfen ----
+    def _zelle(self, x, y):
+        return (np.floor(y / self.res).astype(np.int64) + self.cy, np.floor(x / self.res).astype(np.int64) + self.cx)
+
+    @staticmethod
+    def punkte(a, d, max_n=360, dmax=25.0):
+        """LiDAR-Punkte (Grad, m) -> hoechstens 1 Punkt pro Grad, nur gueltige."""
+        ok = (d > 0.15) & (d < dmax)
+        a, d = a[ok], d[ok]
+        if len(a) == 0:
+            return a, d
+        k = np.floor(a).astype(np.int64) % 360
+        _, i = np.unique(k, return_index=True)
+        return a[i], d[i]
+
+    def _welt(self, pose, px, py):
+        c, s = math.cos(pose[2]), math.sin(pose[2])
+        return pose[0] + c * px - s * py, pose[1] + s * px + c * py
+
+    def _wert(self, pose, px, py):
+        x, y = self._welt(pose, px, py)
+        i, j = self._zelle(x, y)
+        ok = (i >= 0) & (i < self.ny) & (j >= 0) & (j < self.nx)
+        return float(self.S[i[ok], j[ok]].sum()) / max(1, len(px))
+
+    def _suche(self, pose, px, py, dxy, sxy, dth, sth, th_sigma=math.radians(2)):
+        # Bei Gleichstand (z. B. langer Gang, der ueberall gleich aussieht) gewinnt die Vorhersage: Abzug je Abstand.
+        # 10 cm weg von der Vorhersage kosten 2 % der Punkte: nur deutliche Wandhinweise verschieben die Lage.
+        best, bp = -1e9, pose
+        strafe = 0.02 * len(px)
+        xs = np.arange(-dxy, dxy + 1e-9, sxy)
+        ths = np.arange(-dth, dth + 1e-9, sth)
+        for th in ths:
+            c, s = math.cos(pose[2] + th), math.sin(pose[2] + th)
+            wx, wy = c * px - s * py, s * px + c * py
+            # alle Verschiebungen auf einmal
+            X = (pose[0] + xs)[:, None, None] + wx[None, None, :]
+            Y = (pose[1] + xs)[None, :, None] + wy[None, None, :]
+            i = np.floor(Y / self.res).astype(np.int64) + self.cy
+            j = np.floor(X / self.res).astype(np.int64) + self.cx
+            np.clip(i, 0, self.ny - 1, out=i)
+            np.clip(j, 0, self.nx - 1, out=j)
+            sc = self.S[i, j].sum(axis=2) - strafe * ((xs[:, None] ** 2 + xs[None, :] ** 2) / 0.1 ** 2 + (th / th_sigma) ** 2)
+            k = np.unravel_index(int(np.argmax(sc)), sc.shape)
+            if sc[k] > best:
+                best = float(sc[k])
+                bp = np.array([pose[0] + xs[k[0]], pose[1] + xs[k[1]], pose[2] + th])
+        return bp, self._wert(bp, px, py)
+
+    # ---- eine Umdrehung ----
+    def scan(self, a, d, hdg_deg=None, odo=None, eintragen=True):
+        """Eine Umdrehung eintragen. hdg_deg = Richtung vom Regler (Grad), odo = gefahrener Weg vom Regler (m, geschaetzt
+        aus der PWM). Beide sind nur Startwerte fuer die Suche; ohne sie wird die letzte Bewegung fortgeschrieben."""
+        a, d = self.punkte(np.asarray(a, np.float64), np.asarray(d, np.float64))
+        if len(a) < 30:
+            return False
+        ar = np.radians(a)
+        px = self.lidar_x + d * np.cos(ar)
+        py = d * np.sin(ar)
+        if self.scans == 0:
+            neu = self.pose.copy()
+        else:
+            vor = self.pose + self.v
+            if hdg_deg is not None and self.hdg_alt is not None:   # Drehung vom Regler als Startwert
+                vor[2] = self.pose[2] + math.radians(hdg_deg - self.hdg_alt)
+            if odo is not None and self.odo_alt is not None:       # Weg vom Regler: unabhaengig von der Karte
+                s = odo - self.odo_alt            # beim Fahren von Hand auch rueckwaerts
+                vor[0] = self.pose[0] + s * math.cos(vor[2])
+                vor[1] = self.pose[1] + s * math.sin(vor[2])
+            # Fuer die Suche vorne nur Punkte bis 12 m (weiter vorne ist die Karte noch leer: das wuerde das Auto nach hinten
+            # ziehen), hinten alle; davon jeden 2. (schneller). Eingetragen werden alle Punkte.
+            nah = (d < 12.0) | (px < 0)   # hinter dem Auto: schon aus der Naehe gesehen, also in der Karte
+            if nah.sum() < 30:
+                nah = d < 25.0
+            sx, sy = px[nah][::2], py[nah][::2]
+            breit = hdg_deg is None or self.hdg_alt is None   # ohne Richtung vom Regler: Drehung weiter suchen
+            # ohne Richtung vom Regler (von Hand, Flaggen, bereit): Drehung kaum vorhersagbar -> weit suchen, Drehung kaum bestrafen
+            sig = math.radians(20 if breit else 2)
+            p1, _ = self._suche(vor, sx, sy, 0.25, 0.05, math.radians(25 if breit else 4), math.radians(1.5 if breit else 1), sig)
+            p2, g = self._suche(p1, sx, sy, 0.05, 0.0125, math.radians(1), math.radians(0.25), sig)
+            if g < 0.5 and not breit:   # passt schlecht: der Richtung vom Regler nicht trauen, weit suchen
+                w = self.pose + self.v
+                q1, _ = self._suche(w, sx, sy, 0.25, 0.05, math.radians(25), math.radians(1.5), math.radians(20))
+                q2, gq = self._suche(q1, sx, sy, 0.05, 0.0125, math.radians(1), math.radians(0.25), math.radians(20))
+                if gq > g + 0.1:
+                    p2, g = q2, gq
+            self.guete = g
+            neu = p2 if g > 0.15 else vor   # schlechte Anpassung: Vorhersage nehmen
+            step = neu - self.pose
+            if abs(step[0]) > 0.6 or abs(step[1]) > 0.6:   # Sprung: unplausibel, Vorhersage nehmen
+                neu = vor
+            self.v = 0.5 * self.v + 0.5 * (neu - self.pose)
+        if hdg_deg is not None:
+            self.hdg_alt = hdg_deg
+        self.odo_alt = odo
+        self.pose = neu
+        if eintragen:   # beim Flaggen-Abfahren nur orten, die gespeicherte Karte bleibt wie sie ist
+            self._eintragen(px, py)
+        self.scans += 1
+        self.pfad.append((float(self.pose[0]), float(self.pose[1])))
+        wx, wy = self._welt(self.pose, px, py)
+        self.letzte_punkte = np.stack([wx, wy], 1).astype(np.float32)
+        return True
+
+    def _eintragen(self, px, py):
+        wx, wy = self._welt(self.pose, px, py)
+        ox, oy = self._welt(self.pose, np.array([self.lidar_x]), np.array([0.0]))
+        # freie Zellen entlang der Strahlen (Abtastung alle 5 cm, das letzte Stueck vor dem Treffer bleibt frei von Abzug)
+        dist = np.hypot(wx - ox[0], wy - oy[0])
+        m = int(np.ceil(dist.max() / self.res))
+        t = np.arange(m)[None, :] * self.res / np.maximum(dist[:, None], 1e-6)
+        gueltig = t < (1.0 - self.res * 1.5 / np.maximum(dist[:, None], 1e-6))
+        fx = ox[0] + (wx - ox[0])[:, None] * t
+        fy = oy[0] + (wy - oy[0])[:, None] * t
+        fi, fj = self._zelle(fx[gueltig], fy[gueltig])
+        ok = (fi >= 0) & (fi < self.ny) & (fj >= 0) & (fj < self.nx)
+        fi, fj = fi[ok], fj[ok]
+        idx = np.unique(fi * self.nx + fj)
+        Lf = self.L.reshape(-1)
+        Lf[idx] = np.maximum(Lf[idx] - 0.3, -4.0)
+        hi, hj = self._zelle(wx, wy)
+        ok = (hi >= 1) & (hi < self.ny - 1) & (hj >= 1) & (hj < self.nx - 1)
+        hi, hj = hi[ok], hj[ok]
+        h = np.unique(hi * self.nx + hj)
+        Lf[h] = np.minimum(Lf[h] + 0.9, 4.0)
+        hi, hj = h // self.nx, h % self.nx
+        # weiches Treffer-Bild: Treffer 1, Nachbarn 0,5 (nur wo die Zelle belegt ist)
+        beleg = self.L[hi, hj] > 0
+        hi, hj = hi[beleg], hj[beleg]
+        self.S[hi, hj] = 1.0
+        for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            np.maximum.at(self.S, (hi + di, hj + dj), 0.5)
+        if len(fi):
+            self.box = [min(self.box[0], int(fi.min())), max(self.box[1], int(fi.max())),
+                        min(self.box[2], int(fj.min())), max(self.box[3], int(fj.max()))]
+
+    # ---- Ausgabe ----
+    def bild(self, max_px=500):
+        """Karte als Bytes: 0 = unbekannt, 1 = frei, 2 = belegt. Ausschnitt auf den benutzten Bereich, verkleinert."""
+        i0, i1, j0, j1 = self.box
+        i0, j0 = max(0, i0 - 10), max(0, j0 - 10)
+        i1, j1 = min(self.ny, i1 + 11), min(self.nx, j1 + 11)
+        L = self.L[i0:i1, j0:j1]
+        f = max(1, int(math.ceil(max(L.shape) / max_px)))
+        if f > 1:
+            h, w = (L.shape[0] // f) * f, (L.shape[1] // f) * f
+            Lb = L[:h, :w].reshape(h // f, f, w // f, f)
+            L = np.where(Lb.max(axis=(1, 3)) > 0.5, 2.0, np.where(Lb.min(axis=(1, 3)) < -0.5, -2.0, 0.0))
+        b = np.zeros(L.shape, np.uint8)
+        b[L < -0.5] = 1
+        b[L > 0.5] = 2
+        return {"w": int(b.shape[1]), "h": int(b.shape[0]), "res": self.res * f,
+                "x0": (j0 - self.cx) * self.res, "y0": (i0 - self.cy) * self.res,
+                "daten": base64.b64encode(b.tobytes()).decode()}
+
+    def setze_pose(self, x, y, th):
+        """Standort von Hand setzen (Handy): das Auto steht hier, schaut in Richtung th (rad)."""
+        self.pose = np.array([x, y, th], float)
+        self.v = np.zeros(3)
+        self.hdg_alt = None
+        self.odo_alt = None
+        self.pfad = [(float(x), float(y))]
+
+    def als_datei(self, pfad):
+        np.savez_compressed(pfad, L=self.L, S=self.S, box=np.array(self.box), flaggen=np.array(self.flaggen, float).reshape(-1, 2),
+                            pose=self.pose, res=self.res, nx=self.nx, ny=self.ny, cx=self.cx, cy=self.cy)
+
+    def aus_datei(self, pfad):
+        z = np.load(pfad)
+        if int(z["nx"]) != self.nx or int(z["ny"]) != self.ny or float(z["res"]) != self.res:
+            raise ValueError("Karte hat ein anderes Raster")
+        self.reset()
+        self.L[:] = z["L"]
+        self.S[:] = z["S"]
+        self.box = [int(v) for v in z["box"]]
+        self.flaggen = [tuple(map(float, f)) for f in z["flaggen"]]
+        self.scans = 1000   # Karte hat Inhalt: im Bereit-Modus nur orten, nie mit falscher Lage hineinschreiben
+
+    def speichern(self, ordner):
+        os.makedirs(ordner, exist_ok=True)
+        i0, i1, j0, j1 = self.box
+        L = self.L[max(0, i0 - 10):i1 + 11, max(0, j0 - 10):j1 + 11][::-1]   # Norden oben
+        g = np.full(L.shape, 205, np.uint8)
+        g[L < -0.5] = 254
+        g[L > 0.5] = 0
+        with open(os.path.join(ordner, "karte.pgm"), "wb") as f:
+            f.write(b"P5\n%d %d\n255\n" % (g.shape[1], g.shape[0]))
+            f.write(g.tobytes())
+        try:
+            from PIL import Image
+            Image.fromarray(g).save(os.path.join(ordner, "karte.png"))
+        except Exception:
+            pass
+        with open(os.path.join(ordner, "pfad.csv"), "w") as f:
+            f.write("x_m;y_m\n")
+            for x, y in self.pfad:
+                f.write("%.3f;%.3f\n" % (x, y))
+        with open(os.path.join(ordner, "karte_info.txt"), "w") as f:
+            f.write("Raster %.2f m, Bild %d x %d Zellen, Start (0/0) bei Zelle x=%d, y=%d von links unten\n" % (
+                self.res, g.shape[1], g.shape[0], self.cx - max(0, j0 - 10), self.cy - max(0, i0 - 10)))
+
+
+# ===================================================================== Prozess mit Webserver
+class Zustand:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.status = {}
+        self.karte = None
+        self.pose = [0, 0, 0]
+        self.pfad = []
+        self.punkte = []
+        self.guete = 0.0
+        self.scans = 0
+        self.flaggen = []
+        self.nav_pfad = []
+        self.nav_idx = -1
+        self.meldung = ""
+
+
+def _handler(z, befehle, intern):
+    seite = open(os.path.join(HIER, "anzeige.html"), "rb").read()
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _send(self, code, typ, body):
+            self.send_response(code)
+            self.send_header("Content-Type", typ)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            if self.path in ("/", "/index.html"):
+                return self._send(200, "text/html; charset=utf-8", seite)
+            if self.path.startswith("/daten"):
+                with z.lock:
+                    d = {"status": z.status, "pose": z.pose, "pfad": z.pfad[-3000:], "punkte": z.punkte,
+                         "guete": z.guete, "scans": z.scans, "flaggen": z.flaggen, "nav_pfad": z.nav_pfad,
+                         "nav_idx": z.nav_idx, "meldung": z.meldung}
+                    if "karte=1" in self.path:
+                        d["karte"] = z.karte
+                return self._send(200, "application/json", json.dumps(d).encode())
+            if self.path.startswith("/protokoll"):
+                p = z.status.get("protokoll_datei", "")
+                if p and os.path.exists(p):
+                    return self._send(200, "text/plain; charset=utf-8", open(p, "rb").read())
+                return self._send(404, "text/plain", b"noch kein Protokoll")
+            if self.path.startswith("/karte.pgm"):
+                p = z.status.get("fahrt_ordner", "")
+                f = os.path.join(p, "karte.pgm")
+                if p and os.path.exists(f):
+                    return self._send(200, "image/x-portable-graymap", open(f, "rb").read())
+                return self._send(404, "text/plain", b"noch keine Karte gespeichert")
+            self._send(404, "text/plain", b"?")
+
+        def do_POST(self):
+            from urllib.parse import urlparse, parse_qs
+            u = urlparse(self.path)
+            q = {k: v[0] for k, v in parse_qs(u.query).items()}
+            try:
+                if u.path.startswith("/befehl/"):
+                    c = u.path.split("/befehl/", 1)[1].strip().lower()
+                    if c in ("go", "stop", "mot", "s", "hand", "flaggen"):
+                        befehle.put(c)                        # an das Hauptprogramm (Motoren)
+                        return self._send(200, "text/plain", b"ok")
+                    if c in ("karte_neu", "karte_speichern", "karte_laden", "flagge_weg", "flaggen_weg"):
+                        intern.put((c,))                      # an die Karte
+                        return self._send(200, "text/plain", b"ok")
+                if u.path == "/fahr":                         # Joystick: v vorwaerts, w links (-1..1)
+                    befehle.put(("fahr", float(q.get("v", 0)), float(q.get("w", 0))))
+                    return self._send(200, "text/plain", b"ok")
+                if u.path == "/flagge":
+                    intern.put(("flagge", float(q["x"]), float(q["y"])))
+                    return self._send(200, "text/plain", b"ok")
+                if u.path == "/standort":
+                    intern.put(("standort", float(q["x"]), float(q["y"]), float(q["th"])))
+                    return self._send(200, "text/plain", b"ok")
+            except (KeyError, ValueError):
+                pass
+            self._send(400, "text/plain", b"?")
+
+    return H
+
+
+KARTEN = os.path.join(HIER, "karten")
+KARTE_DATEI = os.path.join(KARTEN, "karte.npz")
+
+
+def prozess(eingang, befehle, lidar_x, port_web=8080, zur_steuerung=None, flagge_radius=0.3):
+    """Eigener Prozess: Scans aus `eingang` in die Karte, Webserver auf port_web, Befehle nach `befehle`,
+    beim Flaggen-Abfahren Lage + Weg nach `zur_steuerung`."""
+    slam = Slam(lidar_x=lidar_x)
+    z = Zustand()
+    intern = queue.Queue()
+    if os.path.exists(KARTE_DATEI):   # letzte gespeicherte Karte laden (Auto steht am Startpunkt der Karte)
+        try:
+            slam.aus_datei(KARTE_DATEI)
+            z.meldung = "Gespeicherte Karte geladen. Auto am Startpunkt der Karte hinstellen oder Standort setzen."
+        except Exception as e:
+            z.meldung = "Gespeicherte Karte nicht lesbar: %s" % e
+    try:
+        srv = ThreadingHTTPServer(("0.0.0.0", port_web), _handler(z, befehle, intern))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+    except OSError as e:
+        print("Webserver startet nicht:", e, flush=True)
+    nav = {"aktiv": False, "idx": 0, "pfad": [], "t_plan": 0.0, "plan_idx": -1}
+
+    def melde(txt):
+        z.meldung = txt
+        print(txt, flush=True)
+
+    def intern_befehl(m):
+        c = m[0]
+        if c == "karte_neu":
+            slam.reset(); melde("Neue Karte: das Auto steht am Startpunkt (0/0).")
+        elif c == "karte_speichern":
+            os.makedirs(KARTEN, exist_ok=True)
+            slam.als_datei(KARTE_DATEI)
+            kopie = os.path.join(KARTEN, time.strftime("karte_%Y-%m-%d_%H%M%S.npz"))
+            slam.als_datei(kopie)
+            slam.speichern(KARTEN)   # Bild karte.png / karte.pgm zum Ansehen
+            melde("Karte gespeichert (%d Flaggen)." % len(slam.flaggen))
+        elif c == "karte_laden":
+            if os.path.exists(KARTE_DATEI):
+                slam.aus_datei(KARTE_DATEI); melde("Karte geladen. Standort setzen, wenn das Auto nicht am Startpunkt steht.")
+            else:
+                melde("Noch keine Karte gespeichert.")
+        elif c == "flagge":
+            slam.flaggen.append((m[1], m[2])); melde("Flagge %d gesetzt." % len(slam.flaggen))
+        elif c == "flagge_weg":
+            if slam.flaggen:
+                slam.flaggen.pop()
+            melde("Letzte Flagge entfernt.")
+        elif c == "flaggen_weg":
+            slam.flaggen = []; melde("Alle Flaggen entfernt.")
+        elif c == "standort":
+            slam.setze_pose(m[1], m[2], m[3]); melde("Standort gesetzt.")
+        with z.lock:
+            z.flaggen = [list(f) for f in slam.flaggen]
+            z.pose = [float(slam.pose[0]), float(slam.pose[1]), float(math.degrees(slam.pose[2]))]
+            z.karte = slam.bild()
+
+    def navigation():
+        if not nav["aktiv"]:
+            return
+        fl = slam.flaggen
+        x, y = float(slam.pose[0]), float(slam.pose[1])
+        while nav["idx"] < len(fl) and math.hypot(fl[nav["idx"]][0] - x, fl[nav["idx"]][1] - y) < flagge_radius:
+            melde("Flagge %d erreicht." % (nav["idx"] + 1))
+            nav["idx"] += 1
+        jetzt = time.monotonic()
+        if nav["idx"] < len(fl) and (nav["plan_idx"] != nav["idx"] or jetzt - nav["t_plan"] > 1.0):
+            from navi import planen
+            p = planen(slam, (x, y), fl[nav["idx"]])
+            nav["t_plan"], nav["plan_idx"] = jetzt, nav["idx"]
+            if p is None:
+                melde("Kein Weg zu Flagge %d gefunden (Karte dort unbekannt oder zu eng)." % (nav["idx"] + 1))
+                nav["pfad"] = []
+            else:
+                nav["pfad"] = p
+        if zur_steuerung is not None:
+            try:
+                zur_steuerung.put_nowait(("nav", (x, y, float(slam.pose[2])), nav["pfad"], nav["idx"], len(fl), time.monotonic()))
+            except queue.Full:
+                pass
+        with z.lock:
+            z.nav_pfad = [[round(a, 2), round(b, 2)] for a, b in nav["pfad"]]
+            z.nav_idx = nav["idx"]
+
+    with z.lock:
+        z.flaggen = [list(f) for f in slam.flaggen]
+        z.karte = slam.bild()
+    t_bild = 0.0
+    eltern = os.getppid()
+    while True:
+        if os.getppid() != eltern:   # Hauptprogramm ist weg (abgestuerzt): mitgehen
+            break
+        while not intern.empty():
+            try:
+                intern_befehl(intern.get_nowait())
+            except Exception as e:
+                melde("Fehler: %s" % e)
+        try:
+            m = eingang.get(timeout=0.2)
+        except queue.Empty:
+            continue
+        art = m[0]
+        if art == "ende":
+            break
+        if art == "reset":
+            slam.reset()
+        elif art == "nav":
+            nav.update(aktiv=m[1], idx=0, pfad=[], plan_idx=-1)
+            with z.lock:
+                z.nav_pfad, z.nav_idx = [], (0 if m[1] else -1)
+        elif art == "status":
+            with z.lock:
+                z.status = m[1]
+        elif art == "speichern":
+            try:
+                slam.speichern(m[1])
+            except Exception as e:
+                print("Karte speichern:", e, flush=True)
+        elif art == "scan":
+            # nur den neusten Scan nehmen, wenn sich welche stauen (Karte darf hinterherhinken, nie den Regler bremsen)
+            try:
+                while True:
+                    m2 = eingang.get_nowait()
+                    if m2[0] != "scan":
+                        eingang.put(m2)
+                        break
+                    m = m2
+            except queue.Empty:
+                pass
+            _, a, d, hdg, odo, modus = m
+            # eintragen: Wettbewerb und Karte scannen immer; Flaggen nie (nur orten); bereit nur, solange die Karte leer ist
+            eintragen = modus in ("wettbewerb", "hand") or (modus == "bereit" and slam.scans < 3)
+            slam.scan(a, d, hdg, odo, eintragen)
+            navigation()
+            jetzt = time.monotonic()
+            with z.lock:
+                z.pose = [float(slam.pose[0]), float(slam.pose[1]), float(math.degrees(slam.pose[2]))]
+                z.pfad = [[round(x, 2), round(y, 2)] for x, y in slam.pfad[::2]]
+                z.punkte = np.round(slam.letzte_punkte[::2], 2).tolist()
+                z.guete = round(slam.guete, 3)
+                z.scans = slam.scans
+            if jetzt - t_bild > 1.0:
+                t_bild = jetzt
+                k = slam.bild()
+                with z.lock:
+                    z.karte = k
