@@ -58,7 +58,7 @@
   button:active { transform:scale(.95); filter:brightness(1.35); }
   button.blink { animation:blink .45s; }
   @keyframes blink { 0% { box-shadow:0 0 0 0 #fff9; filter:brightness(1.6); } 100% { box-shadow:0 0 0 10px #fff0; filter:none; } }
-  #toast { position:fixed; left:50%; transform:translateX(-50%); bottom:calc(16px + env(safe-area-inset-bottom, 0px)); z-index:20;
+  #toast { position:fixed; left:50%; transform:translateX(-50%); bottom:calc(150px + env(safe-area-inset-bottom, 0px)); z-index:20;
            max-width:calc(100% - 32px); padding:10px 16px; border-radius:20px; font:600 15px system-ui; box-shadow:0 4px 16px #0008; }
   #toast.ok { background:#2e7d32; color:#fff; } #toast.fehl { background:#c62828; color:#fff; }
   .zoomleiste { display:flex; gap:6px; margin-top:6px; } .zoomleiste button { flex:1; padding:8px 6px; font-size:15px; }
