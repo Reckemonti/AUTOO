@@ -106,6 +106,9 @@
         <input id="kalib-name" placeholder="Name des Bodens, z. B. Schule Gang" autocomplete="off" maxlength="30" style="font:16px system-ui;padding:10px;border-radius:8px;border:1px solid #3a434f;background:var(--fl2);color:var(--tx);width:100%;box-sizing:border-box">
         <button id="kalib-start" class="blau" data-name="Kalibrieren" style="font-size:18px">📏 Kalibrieren starten</button>
         <pre id="kalib-text" class="klein" style="white-space:pre-wrap"></pre>
+        <label class="klein" style="display:flex;gap:8px;align-items:center;font-size:15px"><input type="checkbox" id="lernen" checked style="width:22px;height:22px"> Während der Fahrt nachlernen (Tempo, Kurven, Geradeauslauf)</label>
+        <div id="gelernt" class="klein"></div>
+        <button id="lernen-speichern" data-name="Gelerntes speichern">Gelerntes im Boden speichern</button>
         <div class="reihe2"><select id="kalib-wahl" style="font:16px system-ui;padding:8px;border-radius:8px;background:var(--fl2);color:var(--tx)"></select><button id="kalib-nimm" data-name="Boden verwenden">Diesen Boden verwenden</button></div>
       </details>
       <details class="hilfe"><summary>ⓘ Hilfe</summary>«Von Hand fahren» drücken, dann mit dem Joystick langsam durch alle Räume fahren. Loslassen = Auto hält. Vor Hindernissen näher als 30 cm fährt es nicht weiter vorwärts. Am Schluss «Speichern»: die Karte wird beim nächsten Einschalten automatisch geladen. Neue Karte = das Auto steht jetzt am Startpunkt.</details>
@@ -203,8 +206,13 @@ $('kalib-nimm').onclick = () => {
   const n = $('kalib-wahl').value; knopfText = n ? 'Boden «' + n + '» verwenden' : 'Standardwerte verwenden';
   post('/kalib_wahl?boden=' + encodeURIComponent(n));
 };
+let lernenAktiv = 0;
+$('lernen').onchange = () => { lernenAktiv = Date.now(); knopfText = 'Nachlernen ' + ($('lernen').checked ? 'ein' : 'aus'); post('/lernen?an=' + ($('lernen').checked ? 1 : 0)); };
+zweimal('lernen-speichern', 'Gelerntes im Boden speichern', () => { knopfText = 'Gelerntes gespeichert'; post('/lernen_speichern'); });
 let kalibListe = '';
 const kalibZeig = (k, laeuft) => {
+  if (Date.now() - lernenAktiv > 3000) $('lernen').checked = !!k.lernen_an;
+  $('gelernt').textContent = k.lernen_an ? (k.gelernt || '') + (k.gelernt_letzte ? ' · zuletzt: ' + k.gelernt_letzte : '') : 'Nachlernen ist aus.';
   $('kalib-aktiv').textContent = k.aktiv ? '(aktiv: ' + k.aktiv + ')' : '(Standardwerte)';
   $('kalib-text').textContent = laeuft || k.text || '';
   const l = JSON.stringify(k.boeden) + k.aktiv;

@@ -30,6 +30,8 @@ Boden wirklich fährt. Braucht ca. 3 × 3 m frei; vor Hindernissen bricht es den
 Ergebnis: ab welcher PWM es fährt (u0), Tempo pro PWM (kV), Kurven-Spur, Geradeauslauf (Trim), Dreh-PWM.
 Die Werte gelten sofort für «Von Hand fahren» und «Flaggen» und bleiben nach dem Neustart aktiv
 (`kalib/<boden>.json`). Unter dem Knopf lässt sich ein anderer gespeicherter Boden oder «Standardwerte» wählen.
+Während der Fahrt lernt das Auto selbst nach (Tempo, Kurven, Geradeauslauf; Haken im selben Kasten).
+**Ausführliche Anleitung: [doku/Kalibrieren.md](doku/Kalibrieren.md)**.
 
 ## Fahrtenschreiber
 
@@ -56,6 +58,7 @@ Wurde `einstellungen.h` auf dem Pi geändert und `git pull` meldet einen Konflik
 
 | Datei | Inhalt |
 |---|---|
+| `Kalibrieren.md` | Boden kalibrieren und Nachlernen: Vorbereitung, Ablauf, Werte lesen, Fehlersuche |
 | `Motoren_pruefen.md` | Auto fährt nicht: Software, direkter Motortest, Verdrahtung |
 | `App_verbinden.md` | Handy/Laptop mit der App verbinden, was tun wenn es nicht klappt |
 | `Pi_einrichten.pdf` | Pi einrichten, Schritt für Schritt |

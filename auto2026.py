@@ -107,10 +107,13 @@ class Auto:
         self.lage = None                      # letzte Lage aus der Karte: (x, y, Richtung rad, Zeitpunkt)
         # Boden-Kalibrierung: Standardwerte merken (fuer «Standard»), aktive Kalibrierung laden
         self.kal, self.kalib_aktiv, self.kalib_text = None, "", ""
+        self.lernen_an, self.lerner = True, None   # Nachlernen waehrend der Fahrt (Schalter in der App)
         self.kalib_standard = {"u0": hw.u0, "kV": hw.kV, "spur": navi.SPUR, "dreh_pwm": hw.navDrehPwm, "trim": self.hw.trim}
         e = kalibrieren.laden()
         if e:
             self.kalib_anwenden(e, open(os.path.join(kalibrieren.ORDNER, "aktiv.txt"), encoding="utf-8").read().strip())
+        else:
+            self.lerner = kalibrieren.Nachlerner(hw.u0, hw.kV, navi.SPUR, self.hw.trim)
 
     # ---------------- Hilfen ----------------
     def an_karte(self, m):
@@ -142,8 +145,37 @@ class Auto:
             "rechts": scan_min(a, d, 270, 5), "hdg": z["hdg"], "soll": z["cmdHdg"], "pwm": list(self.pwm),
             "wechsel": self.wechsel_txt[-10:], "protokoll_datei": self.protokoll_pfad,
             "fahrt_ordner": self.ordner, "trim": self.hw.trim, "nav_tempo": self.nav_tempo, "nav_tempo_max": NAV_TEMPO_MAX,
-            "kalib": {"aktiv": self.kalib_aktiv, "boeden": kalibrieren.boeden(), "text": self.kalib_text},
+            "kalib": {"aktiv": self.kalib_aktiv, "boeden": kalibrieren.boeden(), "text": self.kalib_text,
+                      "lernen_an": self.lernen_an, "gelernt": self.lerner.text() if self.lerner else "",
+                      "gelernt_letzte": self.lerner.letzte if self.lerner else ""},
         }
+
+    def nachlernen(self, jetzt, pl, pr):
+        """Waehrend Fahren von Hand / Flaggen: PWM-Modell mit der Karte vergleichen und Werte langsam nachstellen"""
+        if not self.lernen_an or self.lerner is None:
+            return
+        if self.lerner.schritt(jetzt, pl, pr, self.lage):
+            w = self.lerner.werte()
+            hw = self.ctl.hw
+            hw.u0, hw.kV, navi.SPUR = w["u0"], w["kV"], w["spur"]
+            hw.navDrehPwm = max(hw.navDrehPwm, hw.u0)
+            self.hw.trim, self.hw.letzte = w["trim"], None   # nur im Speicher; «Gelerntes speichern» schreibt es fest
+            aus("Nachgelernt: " + self.lerner.letzte)
+
+    def gelerntes_speichern(self):
+        """Nachgelernte Werte in den aktiven Boden schreiben (ohne Boden: neuer Boden «Nachgelernt»)"""
+        if self.lerner is None:
+            return
+        e = kalibrieren.laden(self.kalib_aktiv) if self.kalib_aktiv else None
+        e = dict(e) if e else {"boden": "Nachgelernt", "hinweise": [], "drehrate": {}, "dreh_pwm": self.ctl.hw.navDrehPwm}
+        w = self.lerner.werte()
+        e.update({k: round(v, 3) for k, v in w.items()})
+        e.setdefault("hinweise", []).append("nachgelernt %s" % time.strftime("%d.%m. %H:%M"))
+        e["hinweise"] = e["hinweise"][-5:]
+        name = kalibrieren.speichern(e)
+        self.kalib_anwenden(e, name)
+        self.hw.setze_trim(w["trim"])
+        aus("Gelerntes gespeichert in Boden «%s»" % e["boden"])
 
     # ---------------- Boden-Kalibrierung ----------------
     def kalib_anwenden(self, e, name):
@@ -156,6 +188,7 @@ class Auto:
         self.hw.setze_trim(e["trim"])
         self.kalib_aktiv = name
         self.kalib_text = kalibrieren.text(e) if "boden" in e else "Standardwerte (ohne Kalibrierung)"
+        self.lerner = kalibrieren.Nachlerner(hw.u0, hw.kV, navi.SPUR, self.hw.trim)   # Nachlernen startet hier neu
         aus("Boden %s: u0 %.2f, kV %.2f, Spur %.2f m, Drehen %.2f, Trim %+.2f" % (
             name or "Standard", hw.u0, hw.kV, navi.SPUR, hw.navDrehPwm, self.hw.trim))
 
@@ -202,7 +235,15 @@ class Auto:
                 aus("Tempo Flaggen: %.2f m/s" % self.nav_tempo)
             elif c[0] == "trim":
                 self.hw.setze_trim(c[1])
+                if self.lerner:
+                    self.lerner.trim = self.hw.trim   # von Hand gesetzt: Nachlernen geht von hier aus weiter
                 aus("Geradeauslauf: %+.0f %%" % (self.hw.trim * 100))
+            elif c[0] == "lernen":          # Nachlernen ein/aus
+                self.lernen_an = bool(c[1])
+                aus("Nachlernen %s" % ("ein" if self.lernen_an else "aus"))
+            elif c[0] == "lernen_speichern":
+                if self.mode in (0, 4):
+                    self.gelerntes_speichern()
             elif c[0] == "kalib":           # Boden kalibrieren starten, c[1] = Name des Bodens
                 if self.mode not in (0, 4):
                     aus("Erst STOP, dann kalibrieren.")
@@ -674,6 +715,7 @@ class Auto:
                 self.app_info = "Flagge %d von %d: %s" % (idx + 1, n, info)
         if self.mode in (5, 6):
             pl, pr = self.griff_regler(pl, pr, dt, jetzt)
+            self.nachlernen(jetzt, pl, pr)
         self.hw.motoren(pl, pr)
         self.pwm = (pl, pr)
         self.modell_weg(pl, pr, dt)

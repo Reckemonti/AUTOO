@@ -266,6 +266,121 @@ def text(e):
     return "\n".join(z)
 
 
+# ---------------- Nachlernen waehrend der Fahrt ----------------
+class Nachlerner:
+    """Vergleicht laufend, wie das Auto laut PWM-Modell fahren muesste und wie es laut Karte wirklich faehrt, und
+    stellt die Werte langsam nach (z. B. Wechsel von glattem Boden auf Teppich, Akku wird schwaecher):
+    - kV   (Tempo pro PWM):    gemessenes / erwartetes Tempo, ruhige Geradeaus- und Kurvenfahrt
+    - trim (Geradeauslauf):    dreht das Auto anders als befohlen (fast gerade) -> eine Seite ist schneller
+    - spur (Kurven):           gemessene / erwartete Drehung in Kurven
+    - u0   (Anfahren):         nur nach OBEN: Motor bekommt Strom, Auto steht aber -> u0 + 0,02
+    Gelernt wird nur in ruhigen Fenstern von 1 s (beide Seiten gleiche Richtung, PWM fast konstant, Lage frisch).
+    Jeder Schritt ist klein und begrenzt; die Grenzen um den Startwert verhindern, dass ein Messfehler alles verstellt."""
+    FENSTER = 1.0
+    VERZUG = 0.2          # s: die Karte meldet die Bewegung so viel spaeter, als die PWM anliegt
+    RATE = 0.25           # wie stark ein Fenster nachstellt (0..1)
+
+    def __init__(self, u0, kV, spur, trim):
+        self.basis = {"u0": u0, "kV": kV, "spur": spur, "trim": trim}
+        self.u0, self.kV, self.spur, self.trim = u0, kV, spur, trim
+        self.pwm = []     # (t, l, r) mit dem Trim, den die Hardware anwendet, NICHT eingerechnet
+        self.lagen = []   # (t, x, y, th)
+        self.t_fenster = None
+        self.steht = 0
+        self.fenster_ok = 0
+        self.letzte = ""
+
+    def werte(self):
+        return {"u0": self.u0, "kV": self.kV, "spur": self.spur, "trim": self.trim}
+
+    def schritt(self, jetzt, pl, pr, lage):
+        """jeden Regeltakt aufrufen. Gibt True zurueck, wenn sich ein Wert geaendert hat."""
+        self.pwm.append((jetzt, pl, pr))
+        if lage and (not self.lagen or lage[3] != self.lagen[-1][0]):
+            self.lagen.append((lage[3], lage[0], lage[1], lage[2]))
+        if self.t_fenster is None:
+            self.t_fenster = jetzt
+        if jetzt - self.t_fenster < self.FENSTER:
+            return False
+        t0, t1 = self.t_fenster, jetzt
+        self.t_fenster = jetzt
+        p = [x for x in self.pwm if t0 - self.VERZUG <= x[0] < t1 - self.VERZUG]
+        g = [x for x in self.lagen if t0 <= x[0] <= t1]
+        self.pwm = [x for x in self.pwm if x[0] >= t1 - self.VERZUG - 0.1]
+        self.lagen = self.lagen[-1:]
+        return self._lernen(p, g)
+
+    def _lernen(self, p, g):
+        if len(p) < 30 or len(g) < 6 or g[-1][0] - g[0][0] < 0.6:
+            return False
+        ls, rs = [x[1] for x in p], [x[2] for x in p]
+        if any(l * r <= 0 for l, r in zip(ls, rs)):          # Drehen auf der Stelle / Stillstand: nichts lernen
+            return False
+        if max(ls) - min(ls) > 0.12 or max(rs) - min(rs) > 0.12:   # PWM nicht ruhig
+            return False
+        vor = 1 if ls[0] > 0 else -1
+        vs = lambda q: math.copysign(max(0.0, abs(q) - self.u0) * self.kV, q)
+        # befohlenes Tempo der Seiten OHNE Trim: der Trim soll ja genau das herstellen, was befohlen ist
+        vl_m, vr_m = sum(vs(x) for x in ls) / len(ls), sum(vs(x) for x in rs) / len(rs)
+        v_m, w_m = (vl_m + vr_m) / 2, (vr_m - vl_m) / self.spur
+        kurve = abs(vr_m - vl_m) / max(1e-6, abs(v_m))          # 0 = gerade, 0.5 = deutliche Kurve
+        weg = dth = 0.0
+        for a, b in zip(g, g[1:]):
+            dtt = max(1e-3, b[0] - a[0])
+            if math.hypot(b[1] - a[1], b[2] - a[2]) / dtt > 2.5 or abs(_winkel(b[3] - a[3])) / dtt > 8.0:
+                return False                                     # Kartensprung: dieses Fenster nicht lernen
+            th_m = a[3] + _winkel(b[3] - a[3]) / 2
+            weg += (b[1] - a[1]) * math.cos(th_m) + (b[2] - a[2]) * math.sin(th_m)
+            dth += _winkel(b[3] - a[3])
+        dt = g[-1][0] - g[0][0]
+        v, w = weg / dt, dth / dt
+        alt = self.werte()
+        # 1. Auto steht, obwohl knapp ueber u0 Strom anliegt -> u0 hoeher (nur nach oben)
+        if abs(v) < 0.02 and abs(v_m) > 0.02 and min(abs(x) for x in ls + rs) < self.u0 + 0.15:
+            self.steht += 1
+            if self.steht >= 2:
+                self.u0 = min(0.75, self.u0 + 0.02)
+                self.steht = 0
+                self.letzte = "steht trotz Strom: Anfahren ab %.0f %%" % (self.u0 * 100)
+            return self.werte() != alt
+        self.steht = 0
+        if v * vor <= 0.03 or abs(v_m) < 0.08:
+            return False
+        self.fenster_ok += 1
+        # 2. Tempo
+        q = max(0.6, min(1.6, abs(v) / abs(v_m)))
+        self.kV = max(0.3, min(4.0, self.kV * (1 + self.RATE * (q - 1))))
+        self.kV = max(self.basis["kV"] * 0.4, min(self.basis["kV"] * 2.0, self.kV))
+        # 3. Kurven: gemessene / befohlene Drehung (nur deutliche Kurven)
+        if kurve >= 0.3:
+            if w * w_m > 0 and abs(w) > 0.15:
+                qs = max(0.6, min(1.6, w_m / w))   # dreht weniger als befohlen -> wirksame Spur groesser
+                self.spur = max(0.15, min(1.5, self.spur * (1 + self.RATE * (qs - 1))))
+        # 4. Geradeauslauf: (fast) gerade befohlen (auch wenn «Richtung halten» schon gegensteuert), dreht anders als
+        #    befohlen -> Seiten noch ungleich -> Trim nachstellen; je mehr gelenkt wird, desto schwaecher gewichtet
+        else:
+            r = (w - w_m) * vor                 # rueckwaerts dreht eine schwache Seite andersherum
+            dv = r * self.spur
+            a = abs(v)
+            vl, vr = a - dv / 2, a + dv / 2
+            if vl > 0 and vr > 0:
+                rest = 1 - vl / vr if vr > vl else -(1 - vr / vl)
+                if abs(rest) > 0.015:           # kleine Reste sind Messrauschen
+                    k = self.RATE * (1 - kurve / 0.3)
+                    self.trim = max(-0.4, min(0.4, self.trim + max(-0.02, min(0.02, k * rest))))
+        if self.werte() != alt:
+            self.letzte = "Tempo %+.0f %%, Spur %.2f m, Trim %+.0f %%" % (
+                (self.kV / self.basis["kV"] - 1) * 100, self.spur, self.trim * 100)
+            return True
+        return False
+
+    def text(self):
+        b = self.basis
+        return ("Nachgelernt (%d ruhige Fenster): Tempo %.2f (Start %.2f), Spur %.2f m (%.2f), Trim %+.0f %% (%+.0f %%), "
+                "Anfahren %.0f %% (%.0f %%)" % (self.fenster_ok, self.kV, b["kV"], self.spur, b["spur"], self.trim * 100,
+                                                 b["trim"] * 100, self.u0 * 100, b["u0"] * 100))
+
+
 # ---------------- Speichern / Laden ----------------
 def _name(boden):
     n = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in (boden or "").strip())[:30]

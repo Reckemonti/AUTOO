@@ -346,6 +346,12 @@ def _handler(z, befehle, intern):
                 if u.path == "/kalib_wahl":                   # gespeicherten Boden verwenden ("" = Standardwerte)
                     befehle.put(("kalib_wahl", q.get("boden", "")[:30]))
                     return self._send(200, "text/plain", b"ok")
+                if u.path == "/lernen":                       # Nachlernen waehrend der Fahrt ein (1) / aus (0)
+                    befehle.put(("lernen", q.get("an", "1") == "1"))
+                    return self._send(200, "text/plain", b"ok")
+                if u.path == "/lernen_speichern":             # nachgelernte Werte in den aktiven Boden schreiben
+                    befehle.put(("lernen_speichern",))
+                    return self._send(200, "text/plain", b"ok")
                 if u.path == "/trim":                         # Geradeauslauf -0.4..0.4
                     befehle.put(("trim", float(q.get("t", 0))))
                     return self._send(200, "text/plain", b"ok")
