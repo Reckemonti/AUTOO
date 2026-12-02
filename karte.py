@@ -295,6 +295,25 @@ def _handler(z, befehle, intern):
                 if p and os.path.exists(p):
                     return self._send(200, "text/plain; charset=utf-8", open(p, "rb").read())
                 return self._send(404, "text/plain", b"noch kein Protokoll")
+            if self.path.startswith("/fahrten"):   # Fahrtenschreiber: Liste der Aufzeichnungen
+                import fahrtenschreiber
+                return self._send(200, "application/json",
+                                  json.dumps([{"name": n, "kb": round(g / 1024)} for n, g in fahrtenschreiber.liste()]).encode())
+            if self.path.startswith("/fahrt/"):    # eine Aufzeichnung herunterladen
+                import fahrtenschreiber
+                from urllib.parse import unquote
+                name = unquote(self.path.split("/fahrt/", 1)[1].split("?")[0])
+                p = fahrtenschreiber.datei(name)
+                if not p:
+                    return self._send(404, "text/plain", b"Aufzeichnung nicht gefunden")
+                body = open(p, "rb").read()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/csv; charset=utf-8")
+                self.send_header("Content-Disposition", 'attachment; filename="%s"' % name)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if self.path.startswith("/karte.pgm"):
                 p = z.status.get("fahrt_ordner", "")
                 f = os.path.join(p, "karte.pgm")

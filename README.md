@@ -21,6 +21,13 @@ Gerät (Handy oder Laptop) mit dem Hotspot «IPhone von Roman» verbinden, am Pi
 dann im Browser `http://172.20.10.x:8080`.
 **Klappt es nicht: [doku/App_verbinden.md](doku/App_verbinden.md)** (Schritt für Schritt mit Fehlersuche).
 
+## Fahrtenschreiber
+
+Jede Fahrt (Karte scannen, Flaggen, Standort prüfen, Motortest, Wettbewerb) wird automatisch als CSV-Datei
+gespeichert: 50 Zeilen pro Sekunde mit Zeit, PWM links/rechts, Lage aus der Karte (x, y, Richtung), Abstand vorne
+und Info. Herunterladen: App → Reiter **⚙️ Update** → Kasten **Fahrtenschreiber** → Datei antippen.
+Auf dem Pi liegen sie in `fahrten/schreiber/` (die neusten 40 bleiben).
+
 ## Neue Version holen
 
 ```

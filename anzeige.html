@@ -129,6 +129,13 @@
       <div class="klein"><a href="/protokoll" target="_blank">Fahrtprotokoll</a> · <a href="/karte.pgm">Karte der letzten Fahrt (PGM)</a></div>
     </details>
 
+    <details class="box" id="schreiber">
+      <summary><b>Fahrtenschreiber</b> <span class="klein">(jede Fahrt als CSV)</span></summary>
+      <div class="klein">Jede Fahrt wird aufgezeichnet (50 Mal pro Sekunde: PWM, Lage aus der Karte, Abstand vorne). Neuste oben. Antippen = herunterladen, dann an Claude schicken.</div>
+      <div id="fahrtliste" class="klein">–</div>
+      <button id="fahrt-neu" data-name="Liste neu laden">Liste neu laden</button>
+    </details>
+
     <details class="box" id="sys">
       <summary><b>System: Update, Neustart, WLAN</b></summary>
       <div class="klein" id="version">Version: –</div>
@@ -182,6 +189,23 @@ $('p-wett').appendChild($('sys')); $('sys').open = true; $('sys').querySelector(
 $('p-wett').querySelector('.hilfe').hidden = true;
 const versionHolen = async () => { try { const r = await fetch('/system/version', { method: 'POST' }); $('version').textContent = 'Version: ' + await r.text(); } catch (e) {} };
 $('t-wett').addEventListener('click', versionHolen);
+// Fahrtenschreiber: im Reiter Update, Liste beim Öffnen laden
+$('p-wett').appendChild($('schreiber')); $('schreiber').open = true;
+const fahrtenHolen = async () => {
+  try {
+    const l = await (await fetch('/fahrten')).json();
+    const box = $('fahrtliste'); box.textContent = '';
+    if (!l.length) { box.textContent = 'Noch keine Aufzeichnung.'; return; }
+    l.slice(0, 15).forEach((f) => {
+      const a = document.createElement('a'); a.href = '/fahrt/' + encodeURIComponent(f.name); a.download = f.name;
+      a.textContent = '⬇️ ' + f.name.replace('.csv', '').replace('_', ' ') + ' (' + f.kb + ' kB)';
+      a.style.cssText = 'display:block;padding:8px 0;font-size:15px';
+      box.appendChild(a);
+    });
+  } catch (e) { $('fahrtliste').textContent = 'Liste nicht erreichbar'; }
+};
+$('t-wett').addEventListener('click', fahrtenHolen);
+$('fahrt-neu').onclick = () => { fahrtenHolen(); toast('✓ Liste neu geladen', true); };
 zweimal('s-neustart', 'Pi neu starten', () => sys('neustart'));
 $('w-add').onclick = () => sys('wlan', '?ssid=' + encodeURIComponent($('w-ssid').value) + '&pw=' + encodeURIComponent($('w-pw').value));
 $('w-liste').onclick = () => sys('wlan_liste');

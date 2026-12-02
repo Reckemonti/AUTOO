@@ -31,6 +31,7 @@ from hardware import Hardware         # noqa: E402
 from lidar_a3 import LidarA3          # noqa: E402
 import karte                          # noqa: E402
 import navi                           # noqa: E402
+from fahrtenschreiber import Fahrtenschreiber, KURZ as SCHREIBER_MODI   # noqa: E402
 
 MODI = ["bereit", "Countdown", "Fahrt", "Motortest", "Sensoranzeige", "Karte scannen (von Hand)", "Flaggen abfahren",
         "Standort pruefen (dreht 3x)"]
@@ -101,6 +102,8 @@ class Auto:
         self.t_status = 0.0
         self.t_sensor = 0.0
         self.letzter_grund = ""
+        self.schreiber = Fahrtenschreiber()   # jede Fahrt als CSV (50 Hz)
+        self.lage = None                      # letzte Lage aus der Karte: (x, y, Richtung rad, Zeitpunkt)
 
     # ---------------- Hilfen ----------------
     def an_karte(self, m):
@@ -270,6 +273,28 @@ class Auto:
     # ---------------- Hauptschleife ----------------
     def schritt(self):
         jetzt = time.monotonic()
+        try:
+            self._schritt(jetzt)
+        finally:
+            self.schreiben(jetzt)
+
+    def schreiben(self, jetzt):
+        """Fahrtenschreiber: startet und stoppt mit dem Modus, schreibt jeden Takt eine Zeile"""
+        if self.mode in SCHREIBER_MODI:
+            if self.schreiber.modus != self.mode:
+                self.schreiber.start(self.mode, jetzt)
+            sc = self.lid.letzter_scan
+            vorne = scan_min(sc[0], sc[1], 0, 15) if sc else None
+            if self.mode == 2:   # Wettbewerb: Lage aus dem Regler (x = geschaetzter Weg, y = quer)
+                z = self.ctl.zustand()
+                lage, info = (z["odo"], z["lat"], math.radians(z["hdg"]), jetzt), z["info"]
+            else:
+                lage, info = self.lage, self.app_info
+            self.schreiber.zeile(jetzt, self.mode, self.pwm[0], self.pwm[1], lage, vorne, info)
+        elif self.schreiber.laeuft():
+            self.schreiber.stop()
+
+    def _schritt(self, jetzt):
         a, d = self.lid.holen()   # immer abholen, damit sich nichts staut
         # Taster (gegen GND): Start bzw. Stop, 1 s entprellt
         if self.hw.taste() and jetzt - self.taste_t > 1.0:
@@ -504,6 +529,7 @@ class Auto:
                     if m[0] == "pose":
                         th = m[1]
                         self.gem_pose = (m[3], m[4], m[2])
+                        self.lage = (m[3], m[4], m[1], m[2])
             except queue.Empty:
                 pass
             if th is not None:
@@ -533,6 +559,7 @@ class Auto:
                             d = (th - self.orten_th + math.pi) % (2 * math.pi) - math.pi
                             self.orten_winkel += abs(d)
                         self.orten_th = th
+                        self.lage = (m[3], m[4], m[1], m[2])
             except queue.Empty:
                 pass
             umdr = self.orten_winkel / (2 * math.pi)
@@ -559,6 +586,7 @@ class Auto:
             else:
                 _, pose, pfad, idx, n, _ = self.nav
                 self.gem_pose = (pose[0], pose[1], self.nav[5])
+                self.lage = (pose[0], pose[1], pose[2], self.nav[5])
                 if n == 0:
                     self.stop("Keine Flaggen gesetzt")
                     return
@@ -661,6 +689,7 @@ class Auto:
             self.befehle.put(zeile)
 
     def beenden(self):
+        self.schreiber.stop()
         try:
             self.hw.aus()
         finally:
