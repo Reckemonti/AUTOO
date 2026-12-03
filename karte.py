@@ -379,7 +379,7 @@ def _handler(z, befehle, intern):
             with z.lock:
                 modus = str(z.status.get("modus", ""))
             if modus in ("Countdown", "Fahrt", "Flaggen abfahren", "Karte scannen (von Hand)", "Motortest", "Boden kalibrieren",
-                         "Standort pruefen (dreht 3x)"):
+                         "Standort pruefen (dreht 4x)"):
                 return self._send(409, "text/plain; charset=utf-8", ("Zuerst STOP (Modus: %s)" % modus).encode())
             txt = _system_befehl(was, q)
             return self._send(200, "text/plain; charset=utf-8", txt.encode())
@@ -444,6 +444,9 @@ def _system_befehl(was, q):
     if was == "fahrten_hoch":   # Fahrtenschreiber: alle Aufzeichnungen in den Branch «fahrten» auf GitHub
         import fahrtenschreiber
         return fahrtenschreiber.hochladen()
+    if was == "fahrten_loeschen":   # alle Aufzeichnungen auf dem Pi loeschen (GitHub beim naechsten Hochladen)
+        import fahrtenschreiber
+        return fahrtenschreiber.loeschen()
     if was == "schluessel":     # GitHub-Schluessel des Pi erzeugen/anzeigen (nur der oeffentliche Teil)
         import fahrtenschreiber
         return fahrtenschreiber.schluessel()
@@ -517,6 +520,35 @@ def prozess(eingang, befehle, lidar_x, port_web=8080, zur_steuerung=None, flagge
             z.pose = [float(slam.pose[0]), float(slam.pose[1]), float(math.degrees(slam.pose[2]))]
             z.karte = slam.bild()
 
+    def live_hindernisse():
+        """Flaggen abfahren: was der LiDAR jetzt in der Naehe sieht (auch Neues, das nicht in der Karte ist), 60 s lang
+        beim Planen meiden. Liegt etwas Neues auf dem Weg vor dem Auto: sofort neu planen."""
+        pts = slam.letzte_punkte
+        if pts is None or not len(pts):
+            return
+        jetzt = time.monotonic()
+        d = np.hypot(pts[:, 0] - slam.pose[0], pts[:, 1] - slam.pose[1])
+        nah = pts[(d > 0.15) & (d < 1.5)]
+        alt = nav.get("live")
+        if alt is not None and len(alt):
+            alt = alt[jetzt - alt[:, 2] < 60.0]
+        else:
+            alt = np.zeros((0, 3))
+        if len(nah):
+            neu = np.column_stack([nah, np.full(len(nah), jetzt)])
+            alles = np.vstack([alt, neu])
+            # auf 5-cm-Raster ausduennen (neuster Punkt pro Zelle bleibt)
+            _, idx = np.unique(np.round(alles[::-1, :2] / 0.05).astype(np.int32), axis=0, return_index=True)
+            nav["live"] = alles[::-1][idx]
+            pf = nav.get("pfad")
+            if pf and len(pf) > 1:
+                P = np.asarray(pf[:12])   # Weg der naechsten ~1-2 m
+                dd = np.hypot(nah[::3, None, 0] - P[None, :, 0], nah[::3, None, 1] - P[None, :, 1])
+                if dd.size and dd.min() < 0.13 and jetzt - nav.get("t_plan", 0.0) > 0.5:
+                    nav["plan_idx"] = -1   # etwas Neues auf dem Weg: neu planen
+        else:
+            nav["live"] = alt
+
     def navigation():
         if not nav["aktiv"]:
             return
@@ -528,8 +560,16 @@ def prozess(eingang, befehle, lidar_x, port_web=8080, zur_steuerung=None, flagge
         jetzt = time.monotonic()
         if nav["idx"] < len(fl) and (nav["plan_idx"] != nav["idx"] or jetzt - nav["t_plan"] > 3.0 or not nav["pfad"]):
             from navi import planen
-            extra = nav["temp"][1] if nav.get("temp") and jetzt - nav["temp"][0] < 30.0 else None
+            temp = nav["temp"][1] if nav.get("temp") and jetzt - nav["temp"][0] < 60.0 else np.zeros((0, 2))
+            live = nav.get("live")
+            live = live[:, :2] if live is not None and len(live) else np.zeros((0, 2))
+            extra = np.vstack([temp, live]) if len(temp) + len(live) else None
             p = planen(slam, (x, y), fl[nav["idx"]], extra=extra)
+            if p is None and len(live) and len(temp):   # mit allem kein Weg: nur was ihn blockiert hat + was er jetzt sieht
+                n = nav["live"]
+                p = planen(slam, (x, y), fl[nav["idx"]], extra=np.vstack([temp, n[jetzt - n[:, 2] < 3.0][:, :2]]))
+            if p is None and extra is not None:   # immer noch kein Weg: nur die Karte (evtl. stand nur kurz ein Mensch da)
+                p = planen(slam, (x, y), fl[nav["idx"]], extra=None)
             nav["t_plan"], nav["plan_idx"] = jetzt, nav["idx"]
             if p is None:
                 melde("Kein Weg zu Flagge %d gefunden (Karte dort unbekannt oder zu eng)." % (nav["idx"] + 1))
@@ -568,7 +608,7 @@ def prozess(eingang, befehle, lidar_x, port_web=8080, zur_steuerung=None, flagge
         if art == "reset":
             slam.reset()
         elif art == "nav":
-            nav.update(aktiv=m[1], idx=0, pfad=[], plan_idx=-1)
+            nav.update(aktiv=m[1], idx=0, pfad=[], plan_idx=-1, live=None)
             if not m[1]:
                 nav["ziele"] = None
                 nav["temp"] = None
@@ -578,8 +618,8 @@ def prozess(eingang, befehle, lidar_x, port_web=8080, zur_steuerung=None, flagge
             pts = slam.letzte_punkte
             if pts is not None and len(pts):
                 d = np.hypot(pts[:, 0] - slam.pose[0], pts[:, 1] - slam.pose[1])
-                nah = pts[d < 1.2]
-                alt = nav["temp"][1] if nav.get("temp") and time.monotonic() - nav["temp"][0] < 30.0 else np.zeros((0, 2))
+                nah = pts[d < (2.5 if len(m) > 1 and m[1] == "weit" else 1.2)]   # «weit»: schon oft hier, mehr meiden
+                alt = nav["temp"][1] if nav.get("temp") and time.monotonic() - nav["temp"][0] < 60.0 else np.zeros((0, 2))
                 nav["temp"] = (time.monotonic(), np.vstack([alt, nah]) if len(nah) else alt)
             nav["plan_idx"] = -1
             melde("Hindernis: fahre zurueck und plane einen Weg darum herum.")
@@ -616,6 +656,8 @@ def prozess(eingang, befehle, lidar_x, port_web=8080, zur_steuerung=None, flagge
             # kalib (Boden kalibrieren) wie Karte scannen, aber ohne Weg aus der PWM (odo None): sonst misst man das Modell mit
             eintragen = modus in ("wettbewerb", "hand", "kalib") or (modus == "bereit" and slam.scans < 3)
             slam.scan(a, d, hdg, odo, eintragen)
+            if modus == "flaggen" and nav["aktiv"]:
+                live_hindernisse()
             navigation()
             if modus in ("orten", "hand", "kalib") and zur_steuerung is not None:
                 try:

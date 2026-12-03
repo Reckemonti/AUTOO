@@ -293,8 +293,10 @@ class Nachlerner:
     def werte(self):
         return {"u0": self.u0, "kV": self.kV, "spur": self.spur, "trim": self.trim}
 
-    def schritt(self, jetzt, pl, pr, lage):
-        """jeden Regeltakt aufrufen. Gibt True zurueck, wenn sich ein Wert geaendert hat."""
+    def schritt(self, jetzt, pl, pr, lage, trim_lernen=True):
+        """jeden Regeltakt aufrufen. Gibt True zurueck, wenn sich ein Wert geaendert hat.
+        trim_lernen=False: Geradeauslauf nicht anfassen (Flaggen: der Weg ist fast nie gerade, Trim wuerde verfaelscht)."""
+        self.trim_lernen = trim_lernen
         self.pwm.append((jetzt, pl, pr))
         if lage and (not self.lagen or lage[3] != self.lagen[-1][0]):
             self.lagen.append((lage[3], lage[0], lage[1], lage[2]))
@@ -316,8 +318,10 @@ class Nachlerner:
         ls, rs = [x[1] for x in p], [x[2] for x in p]
         if any(l * r <= 0 for l, r in zip(ls, rs)):          # Drehen auf der Stelle / Stillstand: nichts lernen
             return False
-        if max(ls) - min(ls) > 0.12 or max(rs) - min(rs) > 0.12:   # PWM nicht ruhig
+        schwankt = max(max(ls) - min(ls), max(rs) - min(rs))
+        if schwankt > 0.35:                                     # PWM springt zu stark: nichts lernen
             return False
+        unruhig = schwankt > 0.12   # Flaggen: Lenkung arbeitet dauernd -> nur das Tempo lernen (Mittelwert stimmt trotzdem)
         vor = 1 if ls[0] > 0 else -1
         vs = lambda q: math.copysign(max(0.0, abs(q) - self.u0) * self.kV, q)
         # befohlenes Tempo der Seiten OHNE Trim: der Trim soll ja genau das herstellen, was befohlen ist
@@ -349,16 +353,18 @@ class Nachlerner:
         self.fenster_ok += 1
         # 2. Tempo
         q = max(0.6, min(1.6, abs(v) / abs(v_m)))
-        self.kV = max(0.3, min(4.0, self.kV * (1 + self.RATE * (q - 1))))
+        self.kV = max(0.3, min(4.0, self.kV * (1 + self.RATE * (0.5 if unruhig else 1.0) * (q - 1))))
         self.kV = max(self.basis["kV"] * 0.4, min(self.basis["kV"] * 2.0, self.kV))
+        if unruhig:
+            pass
         # 3. Kurven: gemessene / befohlene Drehung (nur deutliche Kurven)
-        if kurve >= 0.3:
+        elif kurve >= 0.3:
             if w * w_m > 0 and abs(w) > 0.15:
                 qs = max(0.6, min(1.6, w_m / w))   # dreht weniger als befohlen -> wirksame Spur groesser
                 self.spur = max(0.15, min(1.5, self.spur * (1 + self.RATE * (qs - 1))))
         # 4. Geradeauslauf: (fast) gerade befohlen (auch wenn «Richtung halten» schon gegensteuert), dreht anders als
         #    befohlen -> Seiten noch ungleich -> Trim nachstellen; je mehr gelenkt wird, desto schwaecher gewichtet
-        else:
+        elif getattr(self, "trim_lernen", True):
             r = (w - w_m) * vor                 # rueckwaerts dreht eine schwache Seite andersherum
             dv = r * self.spur
             a = abs(v)

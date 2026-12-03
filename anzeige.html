@@ -106,7 +106,7 @@
         <input id="kalib-name" placeholder="Name des Bodens, z. B. Schule Gang" autocomplete="off" maxlength="30" style="font:16px system-ui;padding:10px;border-radius:8px;border:1px solid #3a434f;background:var(--fl2);color:var(--tx);width:100%;box-sizing:border-box">
         <button id="kalib-start" class="blau" data-name="Kalibrieren" style="font-size:18px">📏 Kalibrieren starten</button>
         <pre id="kalib-text" class="klein" style="white-space:pre-wrap"></pre>
-        <label class="klein" style="display:flex;gap:8px;align-items:center;font-size:15px"><input type="checkbox" id="lernen" checked style="width:22px;height:22px"> Während der Fahrt nachlernen (Tempo, Kurven, Geradeauslauf)</label>
+        <label class="klein" style="display:flex;gap:8px;align-items:center;font-size:15px"><input type="checkbox" id="lernen" style="width:22px;height:22px"> Während der Fahrt messen (nur Vorschlag, gilt erst nach «Gelerntes speichern»)</label>
         <div id="gelernt" class="klein"></div>
         <button id="lernen-speichern" data-name="Gelerntes speichern">Gelerntes im Boden speichern</button>
         <div class="reihe2"><select id="kalib-wahl" style="font:16px system-ui;padding:8px;border-radius:8px;background:var(--fl2);color:var(--tx)"></select><button id="kalib-nimm" data-name="Boden verwenden">Diesen Boden verwenden</button></div>
@@ -147,6 +147,7 @@
       <pre id="fahrt-aus" class="klein" style="white-space:pre-wrap;word-break:break-all;user-select:all"></pre>
       <div id="fahrtliste" class="klein">–</div>
       <div class="reihe2"><button id="fahrt-neu" data-name="Liste neu laden">Liste neu laden</button><button id="fahrt-key" data-name="Schlüssel für GitHub">Schlüssel für GitHub</button></div>
+      <button id="fahrt-weg" data-name="Alte Fahrten löschen">🗑️ Alte Fahrten löschen</button>
     </details>
 
     <details class="box" id="sys">
@@ -250,8 +251,9 @@ const fahrtSys = async (was, b) => {
     const ok = r.ok && !/fehlgeschlagen|Keine Verbindung|kennt den Schluessel|Noch kein|nicht erzeugt/.test(t);
     toast((ok ? '✓ ' : '✗ ') + b.dataset.name, ok);
   } catch (e) { aus.textContent = 'Keine Antwort vom Pi'; toast('✗ ' + b.dataset.name + ' – keine Antwort', false); }
-  b.disabled = false;
+  b.disabled = false; fahrtenHolen();
 };
+zweimal('fahrt-weg', '🗑️ Alte Fahrten löschen', () => fahrtSys('fahrten_loeschen', $('fahrt-weg')));
 $('fahrt-hoch').onclick = () => fahrtSys('fahrten_hoch', $('fahrt-hoch'));
 $('fahrt-key').onclick = () => fahrtSys('schluessel', $('fahrt-key'));
 zweimal('s-neustart', 'Pi neu starten', () => sys('neustart'));
@@ -371,7 +373,7 @@ c.addEventListener('click', (e) => {
   if (tippModus === 'punkt') { knopfText = 'Fahre zum Punkt'; post(`/ziel?x=${x.toFixed(2)}&y=${y.toFixed(2)}`).then(() => post('/befehl/flaggen', true)); return; }
   if (tippModus === 'flagge') post(`/flagge?x=${x.toFixed(2)}&y=${y.toFixed(2)}`);
   else if (!standortA) { standortA = [x, y]; $('meldung').textContent = 'Jetzt in die Richtung tippen, in die das Auto schaut.'; zeichnen(); }
-  else { const th = Math.atan2(y - standortA[1], x - standortA[0]); knopfText = 'Standort gesetzt, Auto dreht 3 mal zum Prüfen';
+  else { const th = Math.atan2(y - standortA[1], x - standortA[0]); knopfText = 'Standort gesetzt, Auto dreht 4 mal zum Prüfen';
     post(`/standort?x=${standortA[0].toFixed(2)}&y=${standortA[1].toFixed(2)}&th=${th.toFixed(3)}`).then(() => setTimeout(() => post('/befehl/orten', true), 600));
     standortA = null; }
 });
@@ -436,6 +438,8 @@ async function holen() {
     if (s.nav_tempo !== undefined && Date.now() - navAktiv > 3000) { $('navtempo').value = s.nav_tempo; navZeig(); }
     if (s.trim !== undefined && Date.now() - trimAktiv > 3000) { const t = Math.round(s.trim * 100); $('trim').value = t; $('trimV').textContent = (t > 0 ? '+' : '') + t + ' %'; }
     if (s.kalib) kalibZeig(s.kalib, s.modus === 'Boden kalibrieren' ? s.info : '');
+    // neue Programmversion auf dem Pi (nach «Update holen») -> App selbst neu laden
+    if (s.version) { if (!window.appVersion) window.appVersion = s.version; else if (s.version !== window.appVersion) location.reload(); }
     $('verb').textContent = 'verbunden'; $('verb').style.color = '#81c995';
     $('info').textContent = s.info || '–';
     $('kopfinfo').textContent = s.info || '–';

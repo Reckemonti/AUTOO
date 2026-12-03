@@ -56,11 +56,17 @@ def raster(slam, extra=None):
     # Unbekannt (grau) ist nicht gesperrt, nur teuer: um Ecken sieht der LiDAR beim Scannen oft nur streifend hin,
     # dort ist die Karte nicht sicher "frei". Waende bleiben gesperrt, vor Unerwartetem haelt das Auto (STOP_ABSTAND).
     sperre = _verbreitern(belegt, AUTO_RADIUS / ZELLE)
-    nah = _verbreitern(belegt, int(math.ceil(NAH / ZELLE)))
-    kosten = np.where(nah, 3.0, 1.0) + np.where(frei, 0.0, UNBEKANNT_KOSTEN)
+    # Moeglichst mittig fahren (Nico 03.12.): je naeher an einer Wand, desto teurer, in Stufen bis 0,9 m Abstand.
+    # Direkt an der Wand kostet ein Meter 6,5 mal so viel wie in der Mitte des Raums.
+    kosten = np.ones(belegt.shape)
+    for r, c in ((0.25, 2.0), (0.35, 1.5), (NAH + 0.05, 1.0), (0.70, 0.6), (0.90, 0.4)):
+        kosten += np.where(_verbreitern(belegt, r / ZELLE), c, 0.0)
+    kosten += np.where(frei, 0.0, UNBEKANNT_KOSTEN)
     x0 = (j0 - slam.cx) * slam.res
     y0 = (i0 - slam.cy) * slam.res
-    raster.glatt_frei = ~_verbreitern(belegt, (AUTO_RADIUS + GLATT_RESERVE) / ZELLE) & frei   # fuer Abkuerzungen
+    # Abkuerzungen (gerade Linien) nur mit genug Abstand, sonst wuerden sie den mittigen Weg wieder an die Wand ziehen
+    raster.glatt_frei = ~_verbreitern(belegt, (AUTO_RADIUS + GLATT_RESERVE) / ZELLE) & frei
+    raster.glatt_mitte = ~_verbreitern(belegt, 0.40 / ZELLE) & frei
     return sperre, kosten, x0, y0
 
 
@@ -131,7 +137,7 @@ def planen(slam, start_xy, ziel_xy, max_knoten=250000, extra=None):
     while zellen[-1] != (si, sj):
         zellen.append(vor[zellen[-1]])
     zellen.reverse()
-    zellen = _glaetten(zellen, raster.glatt_frei)
+    zellen = _glaetten(zellen, raster.glatt_mitte)   # Abkuerzungen nur mit >= 0,40 m Wandabstand (bleibt mittig)
     pfad = [(x0 + (b + 0.5) * ZELLE, y0 + (a + 0.5) * ZELLE) for a, b in zellen]
     return _verdichten(pfad, 0.10)
 
@@ -182,10 +188,25 @@ def folgen(pose, pfad, einst, vorne_frei):
     P = np.asarray(pfad)
     d = np.hypot(P[:, 0] - x, P[:, 1] - y)
     k = int(np.argmin(d))
-    # Zielpunkt: erster Punkt nach dem naechsten, der mindestens 0,60 m entfernt ist (sonst das Ende)
+    # Knick im Weg vor dem Auto? Richtung jetzt vs. Richtung ca. 1 m weiter auf dem Weg
+    def _richtung(i):
+        j = min(len(P) - 1, i + 3)
+        return math.atan2(P[j, 1] - P[i, 1], P[j, 0] - P[i, 0]) if j > i else None
+    lauf, knick = 0.0, 0.0
+    r0 = _richtung(k)
+    for m in range(k + 1, len(P)):
+        lauf += float(np.hypot(P[m, 0] - P[m - 1, 0], P[m, 1] - P[m - 1, 1]))
+        if lauf > 1.0:
+            break
+        r1 = _richtung(m)
+        if r0 is not None and r1 is not None:
+            knick = max(knick, abs((r1 - r0 + math.pi) % (2 * math.pi) - math.pi))
+    # Zielpunkt: auf geraden Stuecken 0,80 m voraus (ruhig, kein Uebersteuern), vor Kurven naeher (0,45 m), damit das
+    # Auto die Kurve nicht abschneidet
+    vorschau = 0.80 - 0.35 * min(1.0, knick / math.radians(45))
     ziel = P[-1]
     for m in range(k, len(P)):
-        if d[m] >= 0.80:
+        if d[m] >= vorschau:
             ziel = P[m]
             break
     rest = float(np.hypot(P[-1, 0] - x, P[-1, 1] - y))
@@ -195,22 +216,34 @@ def folgen(pose, pfad, einst, vorne_frei):
     # Auf der Stelle drehen ab 60 Grad, bis unter 30 Grad (den Rest macht die Kurve). Volle Kraft dreht schnell, der LiDAR
     # sieht aber nur 10 mal pro Sekunde: unter 90 Grad darum in Stoessen (0,12 s drehen, 0,2 s warten) -> kein Ueberdrehen
     global _dreht
-    if abs(fehler) > math.radians(60) or (_dreht and abs(fehler) > math.radians(30)):
+    # Kurz vor der Flagge (Nico 03.12.: «fing kurz vor dem Ziel an herumzudrehen»): dort springt der Winkel zum Ziel schon
+    # bei kleinem seitlichem Versatz stark -> erst ab 110 Grad auf der Stelle drehen, sonst sanft im Bogen hinfahren
+    an, bis = (110, 60) if rest < 0.6 else (60, 30)
+    if abs(fehler) > math.radians(an) or (_dreht and abs(fehler) > math.radians(bis)):
+        if einst.get("dreh_frei", 9.9) < 0.03:
+            return 0.0, 0.0, "Hindernis vorne: zum Drehen zu eng"   # -> zurueck und neu planen
         _dreht = True
         p = einst["dreh_pwm"] * (1 if fehler > 0 else -1)
-        if abs(fehler) < math.radians(90) and (time.monotonic() % 0.32) > 0.12:
-            return 0.0, 0.0, "dreht zum Weg (%.0f Grad)" % math.degrees(fehler)
+        # (frueher in Stoessen, weil 100 % zu schnell drehte; jetzt regelt die Steuerung das Drehtempo auf 35-100 Grad/s)
         return -p, p, "dreht zum Weg (%.0f Grad)" % math.degrees(fehler)
     _dreht = False
-    if 0 < vorne_frei < einst["stop"]:
-        return 0.0, 0.0, "Hindernis vorne (%.2f m), wartet" % vorne_frei
-    tempo = einst["tempo"] * min(1.0, 0.4 + rest / 1.0)   # vor der Flagge langsamer
-    tempo *= max(0.45, 1.0 - abs(fehler) / math.radians(70))   # in Kurven langsamer
-    if 0 < vorne_frei < einst["stop"] + 0.5:                # vor Hindernissen langsamer
-        tempo *= max(0.3, (vorne_frei - einst["stop"]) / 0.5)
     # Pure Pursuit: Kreisbogen zum Zielpunkt, Kruemmung k = 2 sin(fehler) / Abstand; Raeder innen/aussen mit v -+ w*Spur/2
     ld = max(0.3, float(math.hypot(ziel[0] - x, ziel[1] - y)))
     k = max(-2.5, min(2.5, 2.0 * math.sin(fehler) / ld))
+    # Frei? vorne_frei ist entweder eine Funktion(k): Weg bis das GANZE Auto auf diesem Bogen etwas beruehrt (m),
+    # oder (alt) der kleinste LiDAR-Abstand vorne
+    if callable(vorne_frei):
+        frei, halt, bremsen = vorne_frei(k), 0.12, 0.55
+        frei = max(frei, 1e-3)             # 0 heisst hier «beruehrt sofort», nicht «nichts gesehen»
+    else:
+        frei, halt, bremsen = vorne_frei, einst["stop"], 0.5
+    if 0 < frei < halt:
+        return 0.0, 0.0, "Hindernis vorne (%.2f m), wartet" % frei
+    tempo = einst["tempo"] * min(1.0, 0.4 + rest / 1.0)   # vor der Flagge langsamer
+    tempo *= max(0.45, 1.0 - abs(fehler) / math.radians(70))   # in Kurven langsamer
+    tempo *= 1.0 - 0.45 * min(1.0, knick / math.radians(60))   # vor einem Knick im Weg langsamer
+    if 0 < frei < halt + bremsen:                           # vor Hindernissen langsamer
+        tempo *= max(0.3, (frei - halt) / bremsen)
     vl, vr = tempo * (1 - k * SPUR / 2), tempo * (1 + k * SPUR / 2)
     pwm = lambda v: 0.0 if abs(v) < 0.01 else (1 if v > 0 else -1) * (einst["u0"] + abs(v) / einst["kV"])
     return pwm(vl), pwm(vr), "faehrt zur Flagge (noch %.1f m)" % rest

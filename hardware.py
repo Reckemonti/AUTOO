@@ -69,7 +69,13 @@ class Hardware:
         m = self.hw.motorPwmMax
         # Trim nur auf den Anteil ueber U0 (darunter steht der Motor): sonst wuerde eine Seite bei langsamer Fahrt ganz stehen
         u0 = self.hw.u0
-        ueber = lambda p, f: p if abs(p) <= u0 else (1 if p > 0 else -1) * (u0 + (abs(p) - u0) * f)
+        # Bei langsamer Fahrt (Flaggen, PWM knapp ueber U0) wirkte der Trim fast nicht (Nico 03.12.: «Korrektur von Hand
+        # beachtet er beim Flaggen nicht»). Darum wirkt er mindestens so stark wie bei halber Kraft, die Seite bleibt >= U0.
+        def ueber(p, f):
+            if abs(p) <= u0:
+                return p
+            ab = (1.0 - f) * max(abs(p) - u0, 0.5 * (1.0 - u0))
+            return (1 if p > 0 else -1) * max(u0, abs(p) - ab)
         if trim and self.trim > 0:
             r = ueber(r, 1.0 - self.trim)
         elif trim and self.trim < 0:

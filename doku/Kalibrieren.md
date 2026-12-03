@@ -43,8 +43,8 @@ Es gibt zwei Teile:
 | fährt ab … % PWM | darunter bewegt sich das Auto nicht; wird die neue «0 %» | 35–55 % |
 | Tempo … m/s pro PWM | wie schnell es pro Prozent über der Startschwelle fährt; klein = rutscht oder Motoren schwach | 0.8–1.6 |
 | Kurven-Spur … m | wie schwer es lenkt; gross = rutscht in Kurven (echt 0.165 m, Panzerlenkung braucht mehr) | 0.4–1.0 |
-| Geradeauslauf … % | so viel wird die stärkere Seite gebremst; + = rechts gebremst (zog nach links) | −15 … +15 % |
-| Drehen mit … % | Kraft für Drehen auf der Stelle | 80 oder 100 % |
+| Geradeauslauf … % | Vorschlag: so viel die stärkere Seite bremsen; + = rechts gebremst (zog nach links). Wird NICHT automatisch übernommen, der Regler «Geradeauslauf» von Hand gilt | −15 … +15 % |
+| Drehen mit … % | Kraft für Drehen auf der Stelle (Messung). Beim Fahren regelt das Auto das Drehtempo selbst auf 35–100 Grad/s | 80 oder 100 % |
 | Hinweis: … | etwas war nicht messbar, der alte Wert bleibt | – |
 
 ### Wann neu kalibrieren?
@@ -58,25 +58,23 @@ Unten im Kasten den gespeicherten Boden auswählen → **Diesen Boden verwenden*
 
 ---
 
-## 2. Nachlernen während der Fahrt
+## 2. Nachlernen während der Fahrt (nur Vorschlag)
 
-Ist der Haken **«Während der Fahrt nachlernen»** gesetzt (Standard), vergleicht das Auto bei jeder ruhigen Fahrt
-(1 Sekunde gleichmässig geradeaus oder in einem Bogen) die PWM mit der Bewegung, die der LiDAR misst, und stellt nach:
+Seit 03.12. ist der Haken **«Während der Fahrt messen»** standardmässig **aus**. Ist er an, vergleicht das Auto bei
+ruhiger Fahrt die PWM mit der Bewegung, die der LiDAR misst, und zeigt einen **Vorschlag** (Tempo, Kurven-Spur, beim
+Fahren von Hand auch Geradeauslauf). Während der Fahrt wird **nichts** umgestellt – das hatte das Fahrverhalten
+verschlechtert.
 
-- **Tempo:** fährt langsamer als erwartet (Teppich, Akku leer) → Tempo-Wert kleiner, die Steuerung gibt mehr Gas
-- **Geradeauslauf:** will geradeaus, dreht aber → Trim wird angepasst
-- **Kurven:** dreht weniger als befohlen → Spur grösser, die Steuerung lenkt stärker
-- **Anfahren:** bekommt Strom, bewegt sich aber nicht → Startschwelle +2 % (wird nur grösser, nie kleiner)
+- **Gelerntes im Boden speichern** (zweimal tippen): übernimmt den Vorschlag und schreibt ihn in den aktiven Boden.
+- Haken weg = keine Vorschläge mehr.
 
-Nicht gelernt wird beim Drehen auf der Stelle, im Stillstand, bei unruhiger PWM und wenn die Karte springt.
-Jeder Schritt ist klein. Ein Messfehler verstellt also nicht alles auf einmal.
-
-Unter dem Haken steht, was gelernt wurde («Nachgelernt (… ruhige Fenster): Tempo …»).
-
-- **Gelerntes im Boden speichern** (zweimal tippen): schreibt die nachgelernten Werte in den aktiven Boden. Ohne
-  Speichern gilt das Gelernte nur bis zum Neustart.
-- **Haken weg** = Nachlernen aus, die Werte bleiben wie sie sind (z. B. wenn es sich komisch verstellt).
-- Boden neu auswählen = Nachlernen beginnt wieder bei den gespeicherten Werten.
+### Was das Auto beim Flaggen-Abfahren immer selber regelt (ohne Haken)
+- **Tempo:** misst mit dem LiDAR, wie schnell es wirklich fährt, und gibt weniger/mehr Kraft, bis das eingestellte
+  Tempo stimmt (die echten Fahrten zeigten: bei wenig Kraft war es 2–3 mal schneller als gedacht).
+- **Drehen auf der Stelle:** 35–100 Grad pro Sekunde (vorher bis 350). Gilt auch für «Standort prüfen» (4 Umdrehungen).
+- **Steckt fest ohne Hindernis:** etwas mehr Kraft statt rückwärts.
+- **Hindernis:** was der LiDAR sieht, plant er 60 s lang mit ein und sucht einen anderen Weg; er gibt nicht auf.
+- **Weg:** möglichst mittig zwischen den Wänden.
 
 ---
 
@@ -90,7 +88,7 @@ Unter dem Haken steht, was gelernt wurde («Nachgelernt (… ruhige Fenster): Te
 | Werte springen bei jeder Kalibrierung stark | Karte ortet schlecht (wenig Wände, viele Leute) | anderer Ort, Leute weg |
 | zieht trotz Kalibrierung zur Seite | ein Motor setzt bei wenig Strom aus (zwei Motoren parallel pro Seite) | Tempo höher; Kabel/Motor prüfen (`doku/Motoren_pruefen.md`) |
 | pendelt hin und her bei Flaggen | Kurven-Spur zu klein | neu kalibrieren; oder Tempo-Regler kleiner |
-| Nachlernen verstellt etwas falsch | z. B. Auto wurde von Hand geschoben | Haken weg, Boden neu auswählen |
+| Vorschlag sieht falsch aus | z. B. Auto wurde von Hand geschoben | nicht speichern, Haken weg |
 
 **Grenzen (ehrlich):** Treppen und Kanten nach unten sieht der LiDAR nicht. Näher als 15 cm misst er nichts. Glas
 und sehr dunkle Flächen sind schwierig. Die Lage kommt nur 10 × pro Sekunde, auf sehr rutschigem Boden kann das Auto

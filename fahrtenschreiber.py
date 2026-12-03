@@ -142,7 +142,7 @@ def hochladen(remote=None, schluessel_pfad=None, arbeit=None, quelle=None):
     remote, schluessel_pfad = remote or REMOTE, schluessel_pfad or SCHLUESSEL
     arbeit, quelle = arbeit or ARBEIT, quelle or ORDNER
     dateien = liste(quelle)
-    if not dateien:
+    if not dateien and not os.path.exists(os.path.join(quelle, LEEREN)):
         return "Noch keine Aufzeichnung zum Hochladen."
     env = dict(os.environ)
     if remote.startswith("git@"):
@@ -172,13 +172,22 @@ def hochladen(remote=None, schluessel_pfad=None, arbeit=None, quelle=None):
         _git(arbeit, "symbolic-ref", "HEAD", "refs/heads/" + BRANCH)
     ziel = os.path.join(arbeit, "fahrten")
     os.makedirs(ziel, exist_ok=True)
-    neu = 0
+    neu = weg = 0
+    marke = os.path.join(quelle, LEEREN)
+    if os.path.exists(marke):   # nach «Alte Fahrten loeschen»: was auf dem Pi fehlt, auch auf GitHub weg
+        lokal = set(n for n, _ in dateien)
+        for n in os.listdir(ziel):
+            if n.endswith(".csv") and n not in lokal:
+                os.remove(os.path.join(ziel, n))
+                weg += 1
     for name, groesse in dateien:
         p = os.path.join(ziel, name)
         if not os.path.exists(p) or os.path.getsize(p) != groesse:
             shutil.copy2(os.path.join(quelle, name), p)
             neu += 1
-    if neu == 0:
+    if neu + weg == 0:
+        if os.path.exists(marke):
+            os.remove(marke)
         return "Schon alles oben (%d Fahrten). %s" % (len(dateien), WEB_LISTE)
     _git(arbeit, "add", "-A")
     rc, out = _git(arbeit, "commit", "-q", "-m", "Fahrten vom %s: %d neu/geaendert" % (time.strftime("%d.%m.%Y %H:%M"), neu))
@@ -187,7 +196,33 @@ def hochladen(remote=None, schluessel_pfad=None, arbeit=None, quelle=None):
     rc, out = _git(arbeit, "push", "-q", "origin", "HEAD:refs/heads/" + BRANCH, env=env, timeout=120)
     if rc:
         return "Hochladen fehlgeschlagen:\n" + out[-400:]
+    if os.path.exists(marke):
+        os.remove(marke)
+    if weg:
+        return "✓ %d Fahrt(en) hochgeladen, %d alte auf GitHub geloescht.%s" % (neu, weg, chr(10) + WEB_LISTE)
     return "✓ %d Fahrt(en) hochgeladen. Claude kann sie jetzt holen.\n%s" % (neu, WEB_LISTE)
+
+
+LEEREN = "leeren.marke"   # gesetzt von loeschen(): naechstes Hochladen raeumt GitHub auf
+
+
+def loeschen(ordner=None, schonzeit=10.0):
+    """Alle Aufzeichnungen auf dem Pi loeschen (ausser der, die gerade geschrieben wird).
+    Beim naechsten «Fahrten hochladen» verschwinden sie auch auf GitHub (in der Git-Geschichte bleiben sie)."""
+    ordner = ordner or ORDNER
+    weg = 0
+    jetzt = time.time()
+    for n, _ in liste(ordner):
+        p = os.path.join(ordner, n)
+        try:
+            if jetzt - os.path.getmtime(p) > schonzeit:
+                os.remove(p)
+                weg += 1
+        except OSError:
+            pass
+    os.makedirs(ordner, exist_ok=True)
+    open(os.path.join(ordner, LEEREN), "w").close()
+    return "✓ %d Fahrt(en) auf dem Pi geloescht. Beim naechsten «Fahrten hochladen» sind sie auch auf GitHub weg." % weg
 
 
 def datei(name, ordner=None):
