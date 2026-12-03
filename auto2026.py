@@ -883,7 +883,8 @@ class Auto:
                         self.nav = m
             except queue.Empty:
                 pass
-            if self.nav is None or jetzt - self.nav[5] > 0.6:
+            # Lage hoechstens 0,35 s alt (sonst dreht/faehrt er blind weiter, Fahrten 03.12. abends: Lage verloren)
+            if self.nav is None or jetzt - self.nav[5] > 0.35:
                 pl, pr, self.app_info = 0.0, 0.0, "wartet auf die Ortung in der Karte"
             else:
                 _, pose, pfad, idx, n, _ = self.nav[:6]
@@ -904,7 +905,8 @@ class Auto:
                     self.letzter_grund = "ZIEL: alle %d Flaggen erreicht" % n
                     return
                 if not pfad:
-                    pl, pr, info = 0.0, 0.0, "sucht naechste unbekannte Stelle" if erk else "kein Weg zur Flagge %d" % (idx + 1)
+                    pl, pr, info = 0.0, 0.0, "sucht naechste unbekannte Stelle" if erk else \
+                        ("plant den Weg zur Flagge %d" % (idx + 1) if sperr.get("plant") else "kein Weg zur Flagge %d" % (idx + 1))
                 else:
                     pl, pr, info = navi.folgen(pose, pfad, {"u0": hw.u0, "kV": hw.kV, "tempo": self.nav_tempo,
                                                            "dreh_pwm": self.dreh_start(), "stop": hw.stopAbstand,

@@ -49,6 +49,7 @@ class Slam:
         self.letzte_punkte = np.zeros((0, 2), np.float32)
         self.hdg_alt = None
         self.odo_alt = None
+        self.t_scan = 0.0
         self.flaggen = []
         self.zonen = []    # Sperrzonen (x0, y0, x1, y1) in m: fuer die Wegplanung wie Waende
 
@@ -77,7 +78,7 @@ class Slam:
         ok = (i >= 0) & (i < self.ny) & (j >= 0) & (j < self.nx)
         return float(self.S[i[ok], j[ok]].sum()) / max(1, len(px))
 
-    def _suche(self, pose, px, py, dxy, sxy, dth, sth, th_sigma=math.radians(2)):
+    def _suche(self, pose, px, py, dxy, sxy, dth, sth, th_sigma=math.radians(2), xy_sigma=0.1):
         # Bei Gleichstand (z. B. langer Gang, der ueberall gleich aussieht) gewinnt die Vorhersage: Abzug je Abstand.
         # 10 cm weg von der Vorhersage kosten 2 % der Punkte: nur deutliche Wandhinweise verschieben die Lage.
         best, bp = -1e9, pose
@@ -94,7 +95,7 @@ class Slam:
             j = np.floor(X / self.res).astype(np.int64) + self.cx
             np.clip(i, 0, self.ny - 1, out=i)
             np.clip(j, 0, self.nx - 1, out=j)
-            sc = self.S[i, j].sum(axis=2) - strafe * ((xs[:, None] ** 2 + xs[None, :] ** 2) / 0.1 ** 2 + (th / th_sigma) ** 2)
+            sc = self.S[i, j].sum(axis=2) - strafe * ((xs[:, None] ** 2 + xs[None, :] ** 2) / xy_sigma ** 2 + (th / th_sigma) ** 2)
             k = np.unravel_index(int(np.argmax(sc)), sc.shape)
             if sc[k] > best:
                 best = float(sc[k])
@@ -111,6 +112,9 @@ class Slam:
         ar = np.radians(a)
         px = self.lidar_x + d * np.cos(ar)
         py = d * np.sin(ar)
+        jetzt = time.monotonic()
+        luecke = jetzt - self.t_scan if getattr(self, "t_scan", 0.0) else 0.0   # Zeit seit der letzten Umdrehung (normal 0,1 s)
+        self.t_scan = jetzt
         if self.scans == 0:
             neu = self.pose.copy()
         else:
@@ -130,7 +134,18 @@ class Slam:
             breit = hdg_deg is None or self.hdg_alt is None   # ohne Richtung vom Regler: Drehung weiter suchen
             # ohne Richtung vom Regler (von Hand, Flaggen, bereit): Drehung kaum vorhersagbar -> weit suchen, Drehung kaum bestrafen
             sig = math.radians(20 if breit else 2)
-            p1, _ = self._suche(vor, sx, sy, 0.25, 0.05, math.radians(25 if breit else 4), math.radians(1.5 if breit else 1), sig)
+            if luecke > 0.35:
+                # Fahrten 03.12. abends: Ortung bekam 1-4 s keine Umdrehung (Rechner ausgelastet), das Auto drehte weiter ->
+                # Vorhersage falsch, Suche zu eng -> Lage verloren. Nach einer Luecke weit suchen (Drehung +-70 Grad, 0,6 m).
+                # Startwert: letzte Drehung weiter, hoechstens 0,5 s lang (die Steuerung haelt nach 0,35 s ohne Lage an)
+                breit = True
+                sig = math.radians(60)
+                vor = self.pose.copy()
+                vor[2] += self.v[2] * min(luecke, 0.5) / 0.1
+                g1, _ = self._suche(vor, sx[::2], sy[::2], 0.6, 0.1, math.radians(70), math.radians(3), sig, 0.5)
+                p1, _ = self._suche(g1, sx, sy, 0.15, 0.05, math.radians(6), math.radians(1.5), sig, 0.5)
+            else:
+                p1, _ = self._suche(vor, sx, sy, 0.25, 0.05, math.radians(25 if breit else 4), math.radians(1.5 if breit else 1), sig)
             p2, g = self._suche(p1, sx, sy, 0.05, 0.0125, math.radians(1), math.radians(0.25), sig)
             if g < 0.5 and not breit:   # passt schlecht: der Richtung vom Regler nicht trauen, weit suchen
                 w = self.pose + self.v
@@ -141,9 +156,10 @@ class Slam:
             self.guete = g
             neu = p2 if g > 0.15 else vor   # schlechte Anpassung: Vorhersage nehmen
             step = neu - self.pose
-            if abs(step[0]) > 0.6 or abs(step[1]) > 0.6:   # Sprung: unplausibel, Vorhersage nehmen
+            erlaubt = 0.6 if luecke <= 0.35 else min(1.2, 0.6 + 0.4 * luecke)
+            if abs(step[0]) > erlaubt or abs(step[1]) > erlaubt:   # Sprung: unplausibel, Vorhersage nehmen
                 neu = vor
-            self.v = 0.5 * self.v + 0.5 * (neu - self.pose)
+            self.v = 0.5 * self.v + 0.5 * (neu - self.pose) if luecke <= 0.35 else np.zeros(3)
         if hdg_deg is not None:
             self.hdg_alt = hdg_deg
         self.odo_alt = odo
@@ -233,6 +249,7 @@ class Slam:
         self.v = np.zeros(3)
         self.hdg_alt = None
         self.odo_alt = None
+        self.t_scan = 0.0
         self.pfad = [(float(x), float(y))]
 
     def als_datei(self, pfad):
@@ -507,6 +524,27 @@ KARTEN = os.path.join(HIER, "karten")
 KARTE_DATEI = os.path.join(KARTEN, "karte.npz")
 
 
+def _plan_starten(slam, start, ziel, idx, temp, live, live3):
+    """Weg im Hintergrund planen (eigener Faden). Ergebnis in faden.ergebnis (Liste oder None)."""
+    def arbeit():
+        from navi import planen
+        try:
+            extra = np.vstack([temp, live]) if len(temp) + len(live) else None
+            p = planen(slam, start, ziel, extra=extra)
+            if p is None and len(live) and len(temp):   # mit allem kein Weg: nur was ihn blockiert hat + was er jetzt sieht
+                p = planen(slam, start, ziel, extra=np.vstack([temp, live3]))
+            if p is None and extra is not None:   # immer noch kein Weg: nur die Karte (evtl. stand nur kurz ein Mensch da)
+                p = planen(slam, start, ziel, extra=None)
+        except Exception as e:
+            print("Planen:", e, flush=True)
+            p = None
+        faden.ergebnis = p
+    faden = threading.Thread(target=arbeit, daemon=True)
+    faden.ergebnis, faden.fuer_idx = None, idx
+    faden.start()
+    return faden
+
+
 def prozess(eingang, befehle, lidar_x, port_web=8080, zur_steuerung=None, flagge_radius=0.3):
     """Eigener Prozess: Scans aus `eingang` in die Karte, Webserver auf port_web, Befehle nach `befehle`,
     beim Flaggen-Abfahren Lage + Weg nach `zur_steuerung`."""
@@ -666,26 +704,31 @@ def prozess(eingang, befehle, lidar_x, port_web=8080, zur_steuerung=None, flagge
         ab = 0.0
         if nav["pfad"] and jetzt - nav["t_plan"] > 3.0:
             P_ = np.asarray(nav["pfad"]); ab = float(np.hypot(P_[:, 0] - x, P_[:, 1] - y).min())
-        if nav["idx"] < len(fl) and (nav["plan_idx"] != nav["idx"] or ab > 0.25 or not nav["pfad"]):
-            from navi import planen
+        # Planen laeuft im Hintergrund (Fahrten 03.12. abends: ein 43-m-Weg brauchte auf dem Pi 2-4 s; so lange bekam die
+        # Ortung keine Umdrehung, das Auto drehte weiter -> Lage verloren). Die Ortung laeuft jetzt immer weiter.
+        job = nav.get("job")
+        if job is not None and not job.is_alive():
+            nav["job"] = None
+            p, fuer_idx = job.ergebnis, job.fuer_idx
+            nav["t_plan"], nav["t_versuch"] = time.monotonic(), time.monotonic()
+            if fuer_idx == nav["idx"] and nav["aktiv"]:
+                nav["plan_idx"] = fuer_idx
+                if p is None and nav.get("erkunden"):
+                    nav["pfad"] = []
+                elif p is None:
+                    melde("Kein Weg zu Flagge %d gefunden (Karte dort unbekannt oder zu eng)." % (nav["idx"] + 1))
+                    nav["pfad"] = []
+                else:
+                    nav["pfad"] = p
+        neu_noetig = nav["idx"] < len(fl) and (nav["plan_idx"] != nav["idx"] or ab > 0.25 or not nav["pfad"])
+        # ohne Weg (kein Weg gefunden) hoechstens alle 3 s neu versuchen, sonst plant er pausenlos
+        if neu_noetig and nav.get("job") is None and (nav["plan_idx"] != nav["idx"] or jetzt - nav.get("t_versuch", 0.0) > 3.0):
             temp = nav["temp"][1] if nav.get("temp") and jetzt - nav["temp"][0] < 60.0 else np.zeros((0, 2))
             live = nav.get("live")
-            live = live[:, :2] if live is not None and len(live) else np.zeros((0, 2))
-            extra = np.vstack([temp, live]) if len(temp) + len(live) else None
-            p = planen(slam, (x, y), fl[nav["idx"]], extra=extra)
-            if p is None and len(live) and len(temp):   # mit allem kein Weg: nur was ihn blockiert hat + was er jetzt sieht
-                n = nav["live"]
-                p = planen(slam, (x, y), fl[nav["idx"]], extra=np.vstack([temp, n[jetzt - n[:, 2] < 3.0][:, :2]]))
-            if p is None and extra is not None:   # immer noch kein Weg: nur die Karte (evtl. stand nur kurz ein Mensch da)
-                p = planen(slam, (x, y), fl[nav["idx"]], extra=None)
-            nav["t_plan"], nav["plan_idx"] = jetzt, nav["idx"]
-            if p is None and nav.get("erkunden"):
-                nav["pfad"] = []
-            elif p is None:
-                melde("Kein Weg zu Flagge %d gefunden (Karte dort unbekannt oder zu eng)." % (nav["idx"] + 1))
-                nav["pfad"] = []
-            else:
-                nav["pfad"] = p
+            live3 = live[jetzt - live[:, 2] < 3.0][:, :2] if live is not None and len(live) else np.zeros((0, 2))
+            live = live[:, :2].copy() if live is not None and len(live) else np.zeros((0, 2))
+            nav["t_versuch"] = jetzt
+            nav["job"] = _plan_starten(slam, (x, y), tuple(fl[nav["idx"]]), nav["idx"], temp, live, live3)
         if zur_steuerung is not None:
             try:
                 # Harte Sicherung Sperrzonen (Treppen!): darf er vorwaerts / rueckwaerts? (Auto vorne 0,12, hinten 0,125 m)
@@ -695,6 +738,7 @@ def prozess(eingang, befehle, lidar_x, port_web=8080, zur_steuerung=None, flagge
                     return any(zx0 - rand <= px <= zx1 + rand and zy0 - rand <= py <= zy1 + rand for zx0, zy0, zx1, zy1 in slam.zonen)
                 sperr = {"vorne": any(drin(d, 0.03) for d in (0.15, 0.22)),
                          "hinten": any(drin(-d, 0.05) for d in (0.15, 0.25, 0.35, 0.45))}
+                sperr["plant"] = nav.get("job") is not None
                 zur_steuerung.put_nowait(("nav", (x, y, th), nav["pfad"], nav["idx"], len(fl), time.monotonic(), sperr))
             except queue.Full:
                 pass
@@ -726,7 +770,7 @@ def prozess(eingang, befehle, lidar_x, port_web=8080, zur_steuerung=None, flagge
         if art == "reset":
             slam.reset()
         elif art == "nav":
-            nav.update(aktiv=m[1], idx=0, pfad=[], plan_idx=-1, live=None,
+            nav.update(aktiv=m[1], idx=0, pfad=[], plan_idx=-1, live=None, job=None, t_versuch=0.0,
                        erkunden=len(m) > 2 and m[2] == "erkunden", erk_ziel=None, erk_meiden=[],
                        erk_start=time.monotonic(), erk_t=0.0)
             if nav["erkunden"]:
@@ -781,7 +825,8 @@ def prozess(eingang, befehle, lidar_x, port_web=8080, zur_steuerung=None, flagge
             slam.scan(a, d, hdg, odo, eintragen)
             if modus in ("flaggen", "erkunden") and nav["aktiv"]:
                 live_hindernisse()
-            navigation()
+            if modus in ("flaggen", "erkunden"):   # sonst (z. B. von Hand nach dem Flaggen-Abfahren) nicht planen
+                navigation()
             if modus in ("orten", "hand", "kalib") and zur_steuerung is not None:
                 try:
                     zur_steuerung.put_nowait(("pose", float(slam.pose[2]), time.monotonic(), float(slam.pose[0]), float(slam.pose[1])))
