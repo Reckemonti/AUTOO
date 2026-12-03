@@ -29,12 +29,16 @@ class Slam:
         self.ny = int(2 * y_halb / res)
         self.cx = int(-x_min / res)          # Spalte von x = 0
         self.cy = self.ny // 2               # Zeile von y = 0
+        # Feine Wandschicht nur fuer die Anzeige (LiDAR misst auf ca. 1-2 cm genau): FEIN Zellen pro Kartenzelle und Richtung.
+        # Die Ortung arbeitet weiter auf dem 5-cm-Raster (erprobt); die feine Schicht zeigt die Waende so scharf, wie gemessen.
+        self.fein = 3
         self.lidar_x = lidar_x
         self.reset()
 
     def reset(self):
         self.L = np.zeros((self.ny, self.nx), np.float32)     # log-odds: >0 belegt, <0 frei
         self.S = np.zeros((self.ny, self.nx), np.float32)     # Treffer-Bild (weich) fuer die Anpassung
+        self.F = np.zeros((self.ny * self.fein, self.nx * self.fein), np.uint8)   # feine Treffer-Zaehler (nur Anzeige)
         self.pose = np.zeros(3)                              # x, y (m), theta (rad); Start = 0, 0, 0
         self.v = np.zeros(3)                                 # letzte Bewegung pro Umdrehung
         self.pfad = [(0.0, 0.0)]
@@ -173,6 +177,14 @@ class Slam:
         h = np.unique(hi * self.nx + hj)
         Lf[h] = np.minimum(Lf[h] + 0.9, 4.0)
         hi, hj = h // self.nx, h % self.nx
+        # feine Schicht: jede getroffene feine Zelle einmal pro Umdrehung zaehlen
+        rf = self.res / self.fein
+        gi = np.floor(wy / rf).astype(np.int64) + self.cy * self.fein
+        gj = np.floor(wx / rf).astype(np.int64) + self.cx * self.fein
+        ok = (gi >= 0) & (gi < self.F.shape[0]) & (gj >= 0) & (gj < self.F.shape[1])
+        g = np.unique(gi[ok] * self.F.shape[1] + gj[ok])
+        Ff = self.F.reshape(-1)
+        Ff[g] = np.minimum(Ff[g], 254) + 1
         # weiches Treffer-Bild: Treffer 1, Nachbarn 0,5 (nur wo die Zelle belegt ist)
         beleg = self.L[hi, hj] > 0
         hi, hj = hi[beleg], hj[beleg]
@@ -198,9 +210,19 @@ class Slam:
         b = np.zeros(L.shape, np.uint8)
         b[L < -0.5] = 1
         b[L > 0.5] = 2
+        # feine Wandpunkte: mindestens 2 x gesehen und die Kartenzelle ist (noch) Wand -> Liste (Zeile, Spalte) ab Bildecke
+        n = self.fein
+        Fb = self.F[i0 * n:i1 * n, j0 * n:j1 * n]
+        fi, fj = np.nonzero(Fb >= 2)
+        wand = self.L[i0 + fi // n, j0 + fj // n] > 0.5
+        fi, fj = fi[wand], fj[wand]
+        if len(fi) > 30000:   # sehr grosse Karte: nicht zu viele Punkte schicken
+            k = np.argsort(-Fb[fi, fj])[:30000]; fi, fj = fi[k], fj[k]
+        fein = np.stack([fi, fj], 1).astype(np.uint16).tobytes()
         return {"w": int(b.shape[1]), "h": int(b.shape[0]), "res": self.res * f,
                 "x0": (j0 - self.cx) * self.res, "y0": (i0 - self.cy) * self.res,
-                "daten": base64.b64encode(b.tobytes()).decode()}
+                "daten": base64.b64encode(b.tobytes()).decode(),
+                "fein_res": self.res / n, "fein": base64.b64encode(fein).decode()}
 
     def setze_pose(self, x, y, th):
         """Standort von Hand setzen (Handy): das Auto steht hier, schaut in Richtung th (rad)."""
@@ -212,7 +234,7 @@ class Slam:
 
     def als_datei(self, pfad):
         np.savez_compressed(pfad, L=self.L, S=self.S, box=np.array(self.box), flaggen=np.array(self.flaggen, float).reshape(-1, 2),
-                            zonen=np.array(self.zonen, float).reshape(-1, 4),
+                            zonen=np.array(self.zonen, float).reshape(-1, 4), F=self.F,
                             pose=self.pose, res=self.res, nx=self.nx, ny=self.ny, cx=self.cx, cy=self.cy)
 
     def aus_datei(self, pfad):
@@ -222,6 +244,8 @@ class Slam:
         self.reset()
         self.L[:] = z["L"]
         self.S[:] = z["S"]
+        if "F" in z.files and z["F"].shape == self.F.shape:   # aeltere Karten ohne feine Schicht: bleibt leer, fuellt sich
+            self.F[:] = z["F"]
         self.box = [int(v) for v in z["box"]]
         self.flaggen = [tuple(map(float, f)) for f in z["flaggen"]]
         self.zonen = [tuple(map(float, f)) for f in z["zonen"]] if "zonen" in z.files else []

@@ -61,6 +61,23 @@
   #toast { position:fixed; left:50%; transform:translateX(-50%); bottom:calc(150px + env(safe-area-inset-bottom, 0px)); z-index:20;
            max-width:calc(100% - 32px); padding:10px 16px; border-radius:20px; font:600 15px system-ui; box-shadow:0 4px 16px #0008; }
   #toast.ok { background:#2e7d32; color:#fff; } #toast.fehl { background:#c62828; color:#fff; }
+  .titel { font:600 13px system-ui; color:var(--mu); text-transform:uppercase; letter-spacing:.06em; margin-top:4px; }
+  .wahl { display:grid; grid-template-columns:repeat(4, 1fr); gap:0; border-radius:10px; overflow:hidden; border:1px solid #3a434f; }
+  .wahl button { border-radius:0; padding:10px 2px; font-size:13px; line-height:1.4; background:var(--fl2); border-left:1px solid #3a434f; }
+  .wahl button:first-child { border-left:0; }
+  .wahl button.an { background:var(--ak); color:#1b1206; }
+  #p-wett details > :not(summary):not(.reihe2):not(.reihe) { display:block; width:100%; margin:8px 0 0; }
+  #p-wett details > .reihe2, #p-wett details > .reihe { margin-top:8px; }
+  #p-wett details > b { margin-top:14px; }
+  #p-wett button { min-height:52px; padding:12px 8px; font-size:16px; }
+  #p-wett .titel { margin-top:14px; }
+  #p-wett details.box { background:var(--fl2); }
+  #p-wett details summary { padding:4px 0; }
+  #version { margin-bottom:4px; }
+  .gruppe { background:var(--fl2); border-radius:8px; padding:10px; display:grid; gap:8px; }
+  .gruppe .kopf { display:flex; justify-content:space-between; align-items:baseline; gap:8px; }
+  .gruppe button { background:#323a45; padding:10px 6px; font-size:15px; }
+  .gross2 { font-size:19px; padding:16px 6px; }
   .zoomleiste { display:flex; gap:6px; margin-top:6px; } .zoomleiste button { flex:1; padding:8px 6px; font-size:15px; }
 </style>
 </head>
@@ -75,7 +92,7 @@
 <nav class="unten">
   <button class="stop gross" data-name="STOP">STOP</button>
   <div class="tabs" role="tablist">
-    <button id="t-hand" class="an" data-name="Reiter Karte"><span class="ic">🕹️</span>Karte scannen</button><button id="t-flag" data-name="Reiter Flaggen"><span class="ic">🚩</span>Flaggen</button><button id="t-wett" data-name="Reiter Update"><span class="ic">⚙️</span>Update</button>
+    <button id="t-hand" class="an" data-name="Reiter Karte"><span class="ic">🗺️</span>Karte</button><button id="t-flag" data-name="Reiter Ziele"><span class="ic">🚩</span>Ziele</button><button id="t-wett" data-name="Reiter Einstellungen"><span class="ic">⚙️</span>Einstellungen</button>
   </div>
 </nav>
 <main>
@@ -90,41 +107,54 @@
     <!-- Wettbewerb -->
     <div class="box" id="p-wett" hidden>
       <div hidden><button id="go"></button><button id="mot"></button></div>
-      <details class="hilfe"><summary>ⓘ Hilfe</summary>Fährt den Parcours mit dem getesteten Regler (wie ESP32 v4). Die Karte wird dabei neu aufgezeichnet. Motortest: Auto aufbocken, zweimal tippen.</details>
-    </div>
-
-    <!-- Karte scannen -->
-    <div class="box" id="p-hand">
-      <div class="reihe2"><button id="hand" class="gruen" style="font-size:18px">🕹️ Von Hand fahren</button><button id="rundum" class="blau" data-name="Umgebung scannen">🔄 Umgebung scannen</button></div>
-      <button id="erkunden2" class="blau" data-name="Selbst erkunden">🤖 Selbst erkunden (Karte machen, Sperrzonen im Reiter Flaggen)</button>
-      <div class="joy" id="joy" aria-label="Joystick"><span style="top:6px;left:50%;transform:translateX(-50%)">vor</span><span style="bottom:6px;left:50%;transform:translateX(-50%)">zurück</span><span style="left:8px;top:50%;transform:translateY(-50%)">links</span><span style="right:8px;top:50%;transform:translateY(-50%)">rechts</span><i id="knopf"></i></div>
-      <label class="sl"><span>Tempo</span><b id="tempoV">60 %</b><input type="range" id="tempo" min="20" max="100" step="5" value="60"></label>
-      <label class="sl"><span>Geradeauslauf (zieht nach links → nach rechts schieben)</span><b id="trimV">–</b><input type="range" id="trim" min="-40" max="40" step="1" value="10"></label>
-      <div class="reihe"><button id="k-neu">Neue Karte</button><button id="k-speichern" class="blau">Speichern</button><button id="k-laden">Laden</button></div>
+      <div class="titel">Fahren</div>
+      <label class="sl"><span>Geradeauslauf (zieht das Auto nach links: Regler nach rechts)</span><b id="trimV">–</b><input type="range" id="trim" min="-40" max="40" step="1" value="10"></label>
       <details class="box" id="kalib-box">
         <summary><b>📏 Boden kalibrieren</b> <span class="klein" id="kalib-aktiv">–</span></summary>
         <div class="klein">Das Auto fährt ca. 40 s ein Testprogramm (anfahren, geradeaus 55/70/100 %, Kurven, drehen) und misst mit der Karte, wie es auf diesem Boden wirklich fährt. Braucht ca. 3 × 3 m frei. Danach gelten die Werte für «Von Hand fahren» und «Flaggen» (auch der Geradeauslauf wird gesetzt).</div>
         <input id="kalib-name" placeholder="Name des Bodens, z. B. Schule Gang" autocomplete="off" maxlength="30" style="font:16px system-ui;padding:10px;border-radius:8px;border:1px solid #3a434f;background:var(--fl2);color:var(--tx);width:100%;box-sizing:border-box">
-        <button id="kalib-start" class="blau" data-name="Kalibrieren" style="font-size:18px">📏 Kalibrieren starten</button>
+        <button id="kalib-start" class="blau" data-name="Kalibrieren">📏 Kalibrieren starten</button>
         <pre id="kalib-text" class="klein" style="white-space:pre-wrap"></pre>
         <label class="klein" style="display:flex;gap:8px;align-items:center;font-size:15px"><input type="checkbox" id="lernen" style="width:22px;height:22px"> Während der Fahrt messen (nur Vorschlag, gilt erst nach «Gelerntes speichern»)</label>
         <div id="gelernt" class="klein"></div>
         <button id="lernen-speichern" data-name="Gelerntes speichern">Gelerntes im Boden speichern</button>
         <div class="reihe2"><select id="kalib-wahl" style="font:16px system-ui;padding:8px;border-radius:8px;background:var(--fl2);color:var(--tx)"></select><button id="kalib-nimm" data-name="Boden verwenden">Diesen Boden verwenden</button></div>
       </details>
+      <details class="hilfe"><summary>ⓘ Hilfe</summary>Fährt den Parcours mit dem getesteten Regler (wie ESP32 v4). Die Karte wird dabei neu aufgezeichnet. Motortest: Auto aufbocken, zweimal tippen.</details>
+    </div>
+
+    <!-- Karte scannen -->
+    <div class="box" id="p-hand">
+      <div class="titel">Karte machen</div>
+      <div class="reihe"><button id="hand" class="gruen">🕹️ Von Hand</button><button id="rundum" class="blau" data-name="Umgebung scannen">🔄 Rundum</button><button id="erkunden2" class="blau" data-name="Selbst erkunden">🤖 Selbst</button></div>
+      <div class="klein">Von Hand = mit dem Joystick fahren. Rundum = an Ort drehen und scannen. Selbst = das Auto fährt allein überall hin (meidet Sperrzonen).</div>
+      <div class="joy" id="joy" aria-label="Joystick"><span style="top:6px;left:50%;transform:translateX(-50%)">vor</span><span style="bottom:6px;left:50%;transform:translateX(-50%)">zurück</span><span style="left:8px;top:50%;transform:translateY(-50%)">links</span><span style="right:8px;top:50%;transform:translateY(-50%)">rechts</span><i id="knopf"></i></div>
+      <label class="sl"><span>Tempo von Hand</span><b id="tempoV">60 %</b><input type="range" id="tempo" min="20" max="100" step="5" value="60"></label>
+      <div class="titel">Karte</div>
+      <div class="reihe"><button id="k-neu" data-name="Neue Karte">🆕 Neu</button><button id="k-speichern" class="blau" data-name="Karte speichern">💾 Speichern</button><button id="k-laden" data-name="Karte laden">📂 Laden</button></div>
       <details class="hilfe"><summary>ⓘ Hilfe</summary>«Von Hand fahren» drücken, dann mit dem Joystick langsam durch alle Räume fahren. Loslassen = Auto hält. Vor Hindernissen näher als 30 cm fährt es nicht weiter vorwärts. Am Schluss «Speichern»: die Karte wird beim nächsten Einschalten automatisch geladen. Neue Karte = das Auto steht jetzt am Startpunkt.</details>
     </div>
 
     <!-- Flaggen -->
     <div class="box" id="p-flag" hidden>
-      <div class="reihe"><button id="m-flagge" class="an">🚩 Flagge setzen</button><button id="m-punkt">📍 Zu Punkt fahren</button><button id="m-standort">📌 Standort</button><button id="m-zone">⛔ Sperrzone</button></div>
-      <div class="reihe"><button id="z-weg" data-name="Letzte Sperrzone weg">⛔ Letzte weg</button><button id="z-alle" data-name="Alle Sperrzonen weg">⛔ Alle weg</button><button id="erkunden" class="blau" data-name="Selbst erkunden">🤖 Selbst erkunden</button></div>
-      <div class="reihe"><button id="f-weg">Letzte weg</button><button id="f-alle">Alle weg</button><button id="f-speichern" class="blau">Speichern</button></div>
-      <button id="abfahren" class="gruen" style="font-size:18px">🚩 Flaggen abfahren</button>
-      <label class="sl"><span>Tempo beim Abfahren</span><b id="navV">–</b><input type="range" id="navtempo" min="0.1" max="1.0" step="0.05" value="0.35"></label>
+      <div class="titel">Tippen auf die Karte setzt</div>
+      <div class="wahl"><button id="m-flagge" class="an" data-name="Flagge setzen">🚩<br>Flagge</button><button id="m-punkt" data-name="Ziel">📍<br>Ziel</button><button id="m-standort" data-name="Standort">📌<br>Standort</button><button id="m-zone" data-name="Sperrzone">⛔<br>Sperrzone</button></div>
+      <div id="wahl-text" class="klein"></div>
+      <div class="gruppe" id="g-flagge">
+        <div class="kopf"><b id="flag-titel">Flaggen</b><span class="klein">Flagge ziehen = verschieben</span></div>
+        <div id="flagliste" class="klein"></div>
+        <div class="reihe2"><button id="f-weg" data-name="Letzte Flagge löschen">Letzte löschen</button><button id="f-alle" data-name="Alle Flaggen löschen">Alle löschen</button></div>
+      </div>
+      <div class="gruppe" id="g-zone" hidden>
+        <div class="kopf"><b id="zone-titel">Sperrzonen</b><span class="klein">2 Ecken antippen</span></div>
+        <div class="reihe2"><button id="z-weg" data-name="Letzte Sperrzone löschen">Letzte löschen</button><button id="z-alle" data-name="Alle Sperrzonen löschen">Alle löschen</button></div>
+      </div>
+      <button id="abfahren" class="gruen gross2" data-name="Flaggen abfahren">▶ Flaggen abfahren</button>
+      <label class="sl"><span>Tempo</span><b id="navV">–</b><input type="range" id="navtempo" min="0.1" max="1.0" step="0.05" value="0.35"></label>
       <div class="reihe"><button id="nt-lang" data-name="Tempo langsam">🐢 Langsam</button><button id="nt-mittel" data-name="Tempo mittel">Mittel</button><button id="nt-schnell" data-name="Tempo schnell">🐇 Schnell</button></div>
-      <div id="flagliste" class="klein"></div>
-      <details class="hilfe"><summary>ⓘ Hilfe</summary>Auf der Karte tippen setzt die nächste Flagge (Flagge mit dem Finger ziehen = verschieben) (Reihenfolge = Nummer). Standort: zuerst auf die Stelle tippen, wo das Auto steht, dann in die Richtung, in die es schaut. Beim Abfahren plant das Auto den Weg um die Wände herum und fährt nur, wo die Karte frei ist.</details>
+      <button id="f-speichern" data-name="Ziele speichern">💾 Flaggen und Sperrzonen speichern</button>
+      <button id="erkunden" hidden></button>
+      <details class="hilfe"><summary>ⓘ Hilfe</summary>Flagge: auf die Karte tippen setzt die nächste Flagge (Reihenfolge = Nummer), mit dem Finger ziehen = verschieben. Ziel: das Auto fährt sofort dorthin. Standort: zuerst auf die Stelle tippen, wo das Auto steht, dann in die Richtung, in die es schaut. Beim Abfahren plant das Auto den Weg um die Wände herum und fährt nur, wo die Karte frei ist.</details>
     </div>
 
     <details class="box" id="details">
@@ -145,23 +175,23 @@
     <details class="box" id="schreiber">
       <summary><b>Fahrtenschreiber</b> <span class="klein">(jede Fahrt als CSV)</span></summary>
       <div class="klein">Jede Fahrt wird aufgezeichnet (50 Mal pro Sekunde: PWM, Lage aus der Karte, Abstand vorne). «Fahrten hochladen» schickt alle auf GitHub (Branch «fahrten»), dort holt Claude sie ab. Nur im Stand, Pi braucht Internet.</div>
-      <button id="fahrt-hoch" class="blau" data-name="Fahrten hochladen" style="font-size:18px">⬆️ Fahrten hochladen</button>
+      <button id="fahrt-hoch" class="blau" data-name="Fahrten hochladen">⬆️ Fahrten hochladen</button>
       <pre id="fahrt-aus" class="klein" style="white-space:pre-wrap;word-break:break-all;user-select:all"></pre>
       <div id="fahrtliste" class="klein">–</div>
-      <div class="reihe2"><button id="fahrt-neu" data-name="Liste neu laden">Liste neu laden</button><button id="fahrt-key" data-name="Schlüssel für GitHub">Schlüssel für GitHub</button></div>
+      <div class="reihe2"><button id="fahrt-neu" data-name="Liste neu laden">🔄 Liste</button><button id="fahrt-key" data-name="Schlüssel für GitHub">🔑 Schlüssel</button></div>
       <button id="fahrt-weg" data-name="Alte Fahrten löschen">🗑️ Alte Fahrten löschen</button>
     </details>
 
     <details class="box" id="sys">
       <summary><b>System: Update, Neustart, WLAN</b></summary>
       <div class="klein" id="version">Version: –</div>
-      <button id="mot2" class="blau" data-name="Motortest">Motortest (aufbocken!)</button>
-      <div class="reihe2"><button id="s-update" class="blau" data-name="Update" style="font-size:18px">Update holen + Neustart</button><button id="s-neustart" data-name="Neustart">Pi neu starten</button></div>
+      <div class="reihe2"><button id="s-update" class="blau" data-name="Update">⬇️ Update</button><button id="s-neustart" data-name="Neustart">🔁 Neustart</button></div>
       <div class="klein">Update holt die neuste Version von GitHub (Pi braucht Internet über den Hotspot) und startet den Pi neu, wenn es etwas Neues gab. Nur im Stand.</div>
-      <b style="font-size:14px">WLAN hinzufügen</b>
+      <button id="mot2" data-name="Motortest">🔧 Motortest (Auto zuerst aufbocken)</button>
+      <div class="titel">WLAN hinzufügen</div>
       <input id="w-ssid" placeholder="WLAN-Name (genau wie am Handy)" autocomplete="off" autocapitalize="off" style="font:16px system-ui;padding:10px;border-radius:8px;border:1px solid #3a434f;background:var(--fl2);color:var(--tx)">
       <input id="w-pw" type="password" placeholder="Passwort (mind. 8 Zeichen)" autocomplete="off" style="font:16px system-ui;padding:10px;border-radius:8px;border:1px solid #3a434f;background:var(--fl2);color:var(--tx)">
-      <div class="reihe2"><button id="w-add" class="gruen">WLAN speichern</button><button id="w-liste">Gespeicherte WLANs</button></div>
+      <div class="reihe2"><button id="w-add" class="gruen" data-name="WLAN speichern">Speichern</button><button id="w-liste" data-name="Gespeicherte WLANs">Liste zeigen</button></div>
       <pre id="s-aus" class="klein" style="white-space:pre-wrap;margin:0"></pre>
     </details>
   </div>
@@ -225,7 +255,7 @@ const kalibZeig = (k, laeuft) => {
   }
 };
 $('s-update').addEventListener('click', () => { if ($('s-update').dataset.ok) $('s-update').textContent = 'Wirklich Update durchführen? Nochmals drücken'; });
-$('p-wett').appendChild($('sys')); $('sys').open = true; $('sys').querySelector('summary').hidden = true;
+{ const t = document.createElement('div'); t.className = 'titel'; t.textContent = 'System'; $('p-wett').appendChild(t); } $('p-wett').appendChild($('sys')); $('sys').open = true; $('sys').querySelector('summary').hidden = true;
 $('p-wett').querySelector('.hilfe').hidden = true;
 const versionHolen = async () => { try { const r = await fetch('/system/version', { method: 'POST' }); $('version').textContent = 'Version: ' + await r.text(); } catch (e) {} };
 $('t-wett').addEventListener('click', versionHolen);
@@ -289,7 +319,7 @@ for (const [id, r] of [['t-wett', 'wett'], ['t-hand', 'hand'], ['t-flag', 'flag'
   }
   reiter = r; for (const x of ['wett', 'hand', 'flag']) { $('p-' + x).hidden = x !== r; $('t-' + x).classList.toggle('an', x === r); }
 };
-const tippWahl = (m, txt) => { tippModus = m; standortA = null; zoneA = null; for (const k of ['flagge', 'punkt', 'standort', 'zone']) $('m-' + k).classList.toggle('an', k === m); if (txt) $('meldung').textContent = txt; };
+const tippWahl = (m, txt) => { tippModus = m; standortA = null; zoneA = null; for (const k of ['flagge', 'punkt', 'standort', 'zone']) $('m-' + k).classList.toggle('an', k === m); $('g-flagge').hidden = m === 'zone'; $('g-zone').hidden = m !== 'zone'; $('wahl-text').textContent = txt || ''; if (txt) $('meldung').textContent = txt; };
 $('m-flagge').onclick = () => tippWahl('flagge', 'Auf die Karte tippen: nächste Flagge.');
 $('m-punkt').onclick = () => tippWahl('punkt', 'Auf die Karte tippen: das Auto fährt direkt dorthin.');
 $('m-standort').onclick = () => tippWahl('standort', 'Tippe auf die Stelle, wo das Auto steht.');
@@ -320,14 +350,30 @@ setInterval(() => { if (joy) post(`/fahr?v=${joy.v.toFixed(3)}&w=${joy.w.toFixed
 
 // ---- Karte ----
 function kartenBild(k) {
-  const roh = atob(k.daten), im = g.createImageData(k.w, k.h);
+  // Grobe Karte (5 cm): frei / unbekannt / Wand. Dazu feine Wandpunkte (ca. 1,7 cm, so genau wie der LiDAR misst).
+  const roh = atob(k.daten), fr = k.fein ? atob(k.fein) : '', nf = fr.length / 4, hatFein = nf > 0;
+  const im = g.createImageData(k.w, k.h);
   for (let i = 0; i < k.h; i++) for (let j = 0; j < k.w; j++) {
     const v = roh.charCodeAt(i * k.w + j), p = ((k.h - 1 - i) * k.w + j) * 4;   // Norden oben
-    const f = v === 2 ? 20 : v === 1 ? 255 : 200;
+    const f = v === 2 ? (hatFein ? 185 : 20) : v === 1 ? 255 : 200;   // mit feinen Punkten: grobe Wand nur hellgrau
     im.data[p] = im.data[p + 1] = im.data[p + 2] = f; im.data[p + 3] = 255;
   }
-  const cv = document.createElement('canvas'); cv.width = k.w; cv.height = k.h;
-  cv.getContext('2d').putImageData(im, 0, 0); return cv;
+  const grob = document.createElement('canvas'); grob.width = k.w; grob.height = k.h;
+  grob.getContext('2d').putImageData(im, 0, 0);
+  if (!hatFein) return grob;
+  // Bild in feiner Aufloesung: q Pixel pro grober Zelle (hoechstens ca. 6000 Pixel breit)
+  const q = Math.max(1, Math.min(Math.round(k.res / k.fein_res), Math.floor(6000 / Math.max(k.w, k.h))));
+  const cv = document.createElement('canvas'); cv.width = k.w * q; cv.height = k.h * q;
+  const cg = cv.getContext('2d'); cg.imageSmoothingEnabled = false; cg.drawImage(grob, 0, 0, cv.width, cv.height);
+  const fi = new ImageData(cv.width, cv.height), d = fi.data, z = k.fein_res / k.res * q;
+  for (let n = 0; n < nf; n++) {
+    const o = n * 4, ii = fr.charCodeAt(o) | (fr.charCodeAt(o + 1) << 8), jj = fr.charCodeAt(o + 2) | (fr.charCodeAt(o + 3) << 8);
+    const px = Math.floor(jj * z), py = cv.height - 1 - Math.floor(ii * z);
+    if (px < 0 || py < 0 || px >= cv.width || py >= cv.height) continue;
+    const p = (py * cv.width + px) * 4; d[p] = d[p + 1] = d[p + 2] = 15; d[p + 3] = 255;
+  }
+  const fc = document.createElement('canvas'); fc.width = cv.width; fc.height = cv.height; fc.getContext('2d').putImageData(fi, 0, 0);
+  cg.drawImage(fc, 0, 0); return cv;
 }
 function ansicht() {
   if (!K) return { s: 40, ox: c.width / 2, oy: c.height / 2 };
@@ -455,7 +501,7 @@ async function holen() {
     if (s.version) { if (!window.appVersion) window.appVersion = s.version; else if (s.version !== window.appVersion) location.reload(); }
     $('verb').textContent = 'verbunden'; $('verb').style.color = '#81c995';
     $('info').textContent = s.info || '–';
-    $('kopfinfo').textContent = s.info || '–';
+    $('kopfinfo').textContent = s.info && s.info !== s.modus ? s.info : ''; $('kopfinfo').hidden = !$('kopfinfo').textContent;
     $('p-lidar').textContent = s.lidar_ok ? 'LiDAR ok' : 'LiDAR fehlt'; $('p-lidar').className = 'pille ' + (s.lidar_ok ? 'gut' : 'schlecht');
     $('p-modus').textContent = s.modus || '–'; $('p-modus').className = 'pille' + (s.modus && s.modus !== 'bereit' ? ' aktiv' : '');
     if (D.meldung && !standortA) $('meldung').textContent = D.meldung;
@@ -468,8 +514,9 @@ async function holen() {
     $('karte').textContent = `${D.scans} Scans, Passung ${(D.guete * 100).toFixed(0)} %`;
     $('wechsel').textContent = (s.wechsel || []).join('\n');
     const fl = D.flaggen || [];
-    $('flagliste').textContent = fl.length ? fl.map((f, i) => `${i + 1}: ${f[0].toFixed(1)} / ${f[1].toFixed(1)} m${i === D.nav_idx ? '  ← nächste' : ''}`).join('\n') : 'Noch keine Flaggen.';
-    $('flagliste').style.whiteSpace = 'pre-wrap';
+    $('flagliste').textContent = fl.length ? fl.map((f, i) => `${i + 1}${i === D.nav_idx ? ' ←' : ''}`).join('   ') + (D.nav_idx >= 0 && D.nav_idx < fl.length ? '   (← = nächste)' : '') : 'Noch keine Flaggen: auf die Karte tippen.';
+    $('flag-titel').textContent = 'Flaggen (' + fl.length + ')'; $('zone-titel').textContent = 'Sperrzonen (' + (D.zonen || []).length + ')';
+    
     $('hand').classList.toggle('an', s.modus === 'Karte scannen (von Hand)');
     $('abfahren').classList.toggle('an', s.modus === 'Flaggen abfahren');
     zeichnen();
