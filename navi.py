@@ -15,6 +15,7 @@ import numpy as np
 ZELLE = 0.10          # m, Planungsraster
 SPUR = 0.30           # m, wirksame Spur: Panzerlenkung rutscht in Kurven, braucht mehr Unterschied als die echten 13 cm
 _dreht = False        # Wegverfolgung dreht gerade auf der Stelle (Hysterese)
+dreh_rest = None      # Rest-Drehwinkel (rad) beim Drehen auf der Stelle, fuer die Steuerung
 _k_alt = 0.0          # geglaettete Lenkung (Kruemmung) vom letzten Schritt
 # Auto ab Bezugspunkt: vorne 0,12 m, hinten 0,125 m, seitlich 0,066 m (LiDAR 0,065 m vor dem Bezugspunkt, Masse Nico
 # 02.12.2026) -> weiteste Ecke 0,141 m. Schutzzone = Ecke + 1 cm (dreht das Auto, ueberstreicht es diesen Kreis).
@@ -319,6 +320,8 @@ def folgen(pose, pfad, einst, vorne_frei):
             return 0.0, 0.0, "Hindernis vorne: zum Drehen zu eng"   # -> zurueck und neu planen
         _dreht = True
         _k_alt = 0.0
+        global dreh_rest
+        dreh_rest = abs(fehler) - math.radians(bis)   # so viel muss noch gedreht werden (Steuerung: langsamer zum Schluss)
         p = einst["dreh_pwm"] * (1 if fehler > 0 else -1)
         # (frueher in Stoessen, weil 100 % zu schnell drehte; jetzt regelt die Steuerung das Drehtempo auf 35-100 Grad/s)
         return -p, p, "dreht zum Weg (%.0f Grad)" % math.degrees(fehler)

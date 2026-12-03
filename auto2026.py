@@ -48,6 +48,9 @@ NAV_TEMPO_MAX = 1.0   # m/s, hoechstes Tempo beim Flaggen-Abfahren (Regler in de
 JOY_TIMEOUT = 0.5   # s: kommt so lange kein Joystick-Signal vom Handy, bleibt das Auto stehen (Totmann)
 TEST = [(0.4, 0, 0.7), (0, 0, 0.3), (-0.4, 0, 0.7), (0, 0, 0.3), (0, 0.4, 0.7), (0, 0, 0.3), (0, -0.4, 0.7), (0, 0, 0.3)]
 TAKT = 0.02   # 50 Hz wie auf dem ESP32
+DREH_GRAD_PRO_SCAN = 10.0   # Drehen auf der Stelle: so viel Grad pro LiDAR-Umdrehung (0,1 s), Karte verliert sich nicht
+DREH_STOSS_START = 0.04     # s, erster Stoss mit voller Kraft nach jeder neuen Lage (wird nachgestellt)
+DREH_STOSS_MAX = 0.09       # s, laengster Stoss (fast durchgehend)
 
 
 def aus(*a):
@@ -644,6 +647,41 @@ class Auto:
             self.dreh_pwm_ad = (self.ctl.hw.u0 + 0.05) if self.kalib_aktiv else 0.50
         return self.dreh_pwm_ad
 
+    def dreh_regeln(self, pl, pr, jetzt, rest=None, staerke=1.0):
+        """Drehen auf der Stelle in Stoessen, im Takt des LiDAR (Nico 03.12. abends: schnelles Drehen -> Karte verloren).
+        Die Motoren brauchen zum Drehen volle Kraft (langsam bleiben sie stehen). Darum: nach jeder neuen Lage aus der Karte
+        einen kurzen Stoss mit voller Kraft, dann warten bis zur naechsten Lage. Die Stosslaenge wird nachgestellt, sodass
+        pro LiDAR-Umdrehung nur ~10 Grad gedreht wird (Karte sieht das Auto fast still -> sichere Ortung).
+        Anfahren: Stoesse beginnen kurz und werden laenger (aufbauend); zum Schluss (rest klein) weniger Grad pro Stoss.
+        rest = noch zu drehender Winkel (rad) oder None, staerke 0..1 (Joystick)."""
+        if pl * pr >= 0:
+            self.dreh_st = None
+            return pl, pr
+        st = getattr(self, "dreh_st", None)
+        lage = self.lage
+        if st is None:
+            st = self.dreh_st = {"t": lage[3] if lage else 0.0, "th": lage[2] if lage else None,
+                                 "stoss": getattr(self, "dreh_stoss", DREH_STOSS_START), "start": jetzt}
+        soll = math.radians(DREH_GRAD_PRO_SCAN) * max(0.4, min(1.0, staerke))
+        if rest is not None:   # zum Schluss sanft: hoechstens die Haelfte des Rests pro Umdrehung
+            soll = max(math.radians(3), min(soll, 0.5 * rest))
+        if lage and lage[3] > st["t"]:   # neue Lage: Drehung seit der letzten messen, Stoss nachstellen
+            if st["th"] is not None and jetzt - st["start"] > 0.15:
+                d = abs((lage[2] - st["th"] + math.pi) % (2 * math.pi) - math.pi)
+                if d > 1.4 * soll:
+                    st["stoss"] *= 0.7
+                elif d < 0.6 * soll:
+                    st["stoss"] = st["stoss"] * 1.2 + 0.005
+                st["stoss"] = max(0.015, min(DREH_STOSS_MAX, st["stoss"]))
+                self.dreh_stoss = st["stoss"]   # gemerkt fuer das naechste Drehen (Boden)
+            st["t"], st["th"] = lage[3], lage[2]
+        if not lage or jetzt - lage[3] > 0.25:   # keine frische Lage: nicht blind drehen
+            return 0.0, 0.0
+        if jetzt - lage[3] < st["stoss"]:
+            p = self.ctl.hw.navDrehPwm
+            return math.copysign(p, pl), math.copysign(p, pr)
+        return 0.0, 0.0
+
     def dreh_anpassen(self, p, rate):
         """rate = gemessene Drehung rad/s. Zu langsam (< 35 Grad/s): mehr Kraft, zu schnell (> 100 Grad/s): weniger."""
         if rate < math.radians(35):
@@ -845,8 +883,8 @@ class Auto:
                 x /= m
                 return 0.0 if abs(x) < 0.02 else (1 if x > 0 else -1) * (hw.u0 + abs(x) * (hw.handPwmMax - hw.u0))
             pl, pr = pwm(L), pwm(R)
-            if pl * pr < 0:   # Raeder gegeneinander = Drehen auf der Stelle: braucht volle Kraft (NAV_DREH_PWM)
-                pl, pr = math.copysign(hw.navDrehPwm, pl), math.copysign(hw.navDrehPwm, pr)
+            if pl * pr < 0:   # Raeder gegeneinander = Drehen auf der Stelle: in Stoessen im LiDAR-Takt (Karte bleibt sicher)
+                pl, pr = self.dreh_regeln(pl, pr, jetzt, staerke=abs(self.joy[1]))
         elif self.mode == 7:   # Standort pruefen: 4 Umdrehungen auf der Stelle, die Karte ortet dabei mit
             try:
                 while True:
@@ -871,8 +909,7 @@ class Auto:
             if jetzt - t_p > 0.5:   # Drehtempo aus der Karte messen und die Kraft nachstellen (Ziel 35-100 Grad/s)
                 self.orten_pwm = self.dreh_anpassen(self.orten_pwm, (self.orten_winkel - w_p) / (jetzt - t_p))
                 self.orten_pruef = (jetzt, self.orten_winkel)
-            p = self.orten_pwm
-            pl, pr = -p, p
+            pl, pr = self.dreh_regeln(-1.0, 1.0, jetzt)
             self.app_info = ("Umgebung scannen: %.0f %%" % (umdr / self.orten_ziel * 100)) if self.orten_scan \
                 else "Standort pruefen: %.1f von 4 Umdrehungen" % umdr
         else:                # Flaggen abfahren
@@ -912,6 +949,8 @@ class Auto:
                                                            "dreh_pwm": self.dreh_start(), "stop": hw.stopAbstand,
                                                            "dreh_frei": self.freiraum()[2]}, self.bahn_frei)
                 pl, pr = self.tempo_regeln(pl, pr, jetzt)
+                if pl * pr < 0:
+                    pl, pr = self.dreh_regeln(pl, pr, jetzt, rest=navi.dreh_rest)
                 if sperr.get("vorne") and pl + pr > 0 and pl * pr >= 0:   # nie vorwaerts in eine Sperrzone (Treppe)
                     pl, pr, info = 0.0, 0.0, "Hindernis vorne: Sperrzone"
                 self.app_info = ("Erkunden: %s" % info.replace("zur Flagge", "zum naechsten Ziel")) if erk else "Flagge %d von %d: %s" % (idx + 1, n, info)
