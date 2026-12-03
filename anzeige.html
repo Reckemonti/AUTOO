@@ -349,20 +349,25 @@ joyEl.addEventListener('pointerup', loslassen); joyEl.addEventListener('pointerc
 setInterval(() => { if (joy) post(`/fahr?v=${joy.v.toFixed(3)}&w=${joy.w.toFixed(3)}`, true); }, 100);
 
 // ---- Karte ----
-function kartenBild(k) {
-  // Grobe Karte (5 cm): frei / unbekannt / Wand. Dazu feine Wandpunkte (ca. 1,7 cm, so genau wie der LiDAR misst).
-  const roh = atob(k.daten), fr = k.fein ? atob(k.fein) : '', nf = fr.length / 4, hatFein = nf > 0;
+function kartenGrob(k, roh, hell) {
   const im = g.createImageData(k.w, k.h);
   for (let i = 0; i < k.h; i++) for (let j = 0; j < k.w; j++) {
     const v = roh.charCodeAt(i * k.w + j), p = ((k.h - 1 - i) * k.w + j) * 4;   // Norden oben
-    const f = v === 2 ? (hatFein ? 185 : 20) : v === 1 ? 255 : 200;   // mit feinen Punkten: grobe Wand nur hellgrau
+    const f = v === 2 ? (hell ? 185 : 20) : v === 1 ? 255 : 200;   // mit feinen Punkten: grobe Wand nur hellgrau
     im.data[p] = im.data[p + 1] = im.data[p + 2] = f; im.data[p + 3] = 255;
   }
+  return im;
+}
+function kartenBild(k) {
+  // Grobe Karte (5 cm): frei / unbekannt / Wand. Dazu feine Wandpunkte (ca. 1,7 cm, so genau wie der LiDAR misst).
+  const roh = atob(k.daten), fr = k.fein ? atob(k.fein) : '', nf = fr.length / 4, hatFein = nf > 0;
+  const im = kartenGrob(k, roh, hatFein);
   const grob = document.createElement('canvas'); grob.width = k.w; grob.height = k.h;
   grob.getContext('2d').putImageData(im, 0, 0);
   if (!hatFein) return grob;
   // Bild in feiner Aufloesung: q Pixel pro grober Zelle (hoechstens ca. 6000 Pixel breit)
-  const q = Math.max(1, Math.min(Math.round(k.res / k.fein_res), Math.floor(6000 / Math.max(k.w, k.h))));
+  const q = Math.max(1, Math.min(Math.round(k.res / k.fein_res), Math.floor(1600 / Math.max(k.w, k.h))));
+  if (q < 2) { grob.getContext('2d').putImageData(kartenGrob(k, roh, false), 0, 0); return grob; }   // grosse Karte: fein bringt nichts, Handy schonen
   const cv = document.createElement('canvas'); cv.width = k.w * q; cv.height = k.h * q;
   const cg = cv.getContext('2d'); cg.imageSmoothingEnabled = false; cg.drawImage(grob, 0, 0, cv.width, cv.height);
   const fi = new ImageData(cv.width, cv.height), d = fi.data, z = k.fein_res / k.res * q;
@@ -490,9 +495,9 @@ const f2 = (x) => (x > 0 ? x.toFixed(2) + ' m' : '–');
 let n = 0;
 async function holen() {
   try {
-    const r = await fetch('/daten' + (n++ % 2 === 0 ? '?karte=1' : ''));
+    const r = await fetch('/daten' + (n++ % 4 === 0 ? '?karte=1' : ''));
     D = await r.json();
-    if (D.karte) { K = D.karte; kimg = kartenBild(K); }
+    if (D.karte && (!K || D.karte.daten !== K.daten || D.karte.fein !== K.fein)) { K = D.karte; kimg = kartenBild(K); }   // Bild nur neu bauen, wenn sich die Karte geaendert hat
     const s = D.status || {}; S = s;
     if (s.nav_tempo !== undefined && Date.now() - navAktiv > 3000) { $('navtempo').value = s.nav_tempo; navZeig(); }
     if (s.trim !== undefined && Date.now() - trimAktiv > 3000) { const t = Math.round(s.trim * 100); $('trim').value = t; $('trimV').textContent = (t > 0 ? '+' : '') + t + ' %'; }
