@@ -553,7 +553,7 @@ class Auto:
         r = np.hypot(x + LIDAR_VOR_DREHPUNKT, y) - ECKE_RADIUS
         return (float(vo.min()) if len(vo) else 9.9, float(hi.min()) if len(hi) else 9.9, float(r.min()) if len(r) else 9.9)
 
-    def bahn_frei(self, k, laenge=1.0, rand=0.04):
+    def bahn_frei(self, k, laenge=1.0, rand=0.04, rueck=False):
         """Wie weit (m) kann das Auto auf dem Bogen mit Kruemmung k (1/m, + = links) fahren, bis irgendein Teil des Autos
         (echte Masse + rand) einen LiDAR-Punkt beruehrt? Prueft das ganze Auto, nicht nur vorne: beim Kurvenschneiden
         stossen sonst die vordere Ecke oder die Seite an. 9.9 = frei bis laenge. Punkte im eigenen Auto zaehlen nicht."""
@@ -569,7 +569,9 @@ class Auto:
             return 9.9
         vo, hi, se = LIDAR_VOR_DREHPUNKT + VORNE_LIDAR + rand, HINTEN_LIDAR - LIDAR_VOR_DREHPUNKT + rand, SEITE + rand
         s = np.arange(0.0, laenge + 1e-9, 0.03)
-        if abs(k) < 1e-3:
+        if rueck:   # gerade rueckwaerts: ganzes Auto (Heck, Ecken, Seiten) nach hinten schieben
+            sx, sy, sth = -s, np.zeros_like(s), np.zeros_like(s)
+        elif abs(k) < 1e-3:
             sx, sy, sth = s, np.zeros_like(s), np.zeros_like(s)
         else:
             sth = k * s
@@ -676,7 +678,9 @@ class Auto:
             # Zusatzkraft bleibt, solange er sie braucht; faehrt er so schnell wie erwartet, langsam weniger (1 %/s)
             elif getattr(self, "laeuft", False):
                 self.extra = max(0.0, getattr(self, "extra", 0.0) - 0.0002)
-            hinten_frei = self.freiraum()[1] > 0.15
+            # Rueckwaerts nie anstossen (Nico 03.12.): ganzes Auto mit 5 cm Rand nach hinten pruefen, nicht nur die Spur
+            hinten = self.bahn_frei(0.0, laenge=0.5, rand=0.05, rueck=True)
+            hinten_frei = hinten > 0.20
             if ((steckt and hindernis_nah) or (self.block_t and jetzt - self.block_t > 1.0)) \
                     and jetzt > getattr(self, "befreien_bis", 0.0) + 1.5:
                 # Nie aufgeben (Nico 03.12.): gleiche Stelle schon mehrmals? Dann alles im Umkreis von 2,5 m meiden,
@@ -689,7 +693,10 @@ class Auto:
                 self.an_karte(("blockiert", "weit") if weit else ("blockiert",))
                 aus("Hindernis: zurueck und neu planen (Versuch %d%s)" % (len(self.versuche), ", sucht anderen Weg" if weit else ""))
             if jetzt < getattr(self, "befreien_bis", 0.0):
-                p = 0.0 if jetzt - self.befreien_ab < 0.3 or not self.freiraum()[1] > 0.10 else -(hw.u0 + 0.1)
+                # jeden Takt neu pruefen: nur zurueck, solange hinten >= 10 cm frei sind (mit 5 cm Rand ums Auto);
+                # naeher als 25 cm nur noch mit Kriechkraft
+                p = 0.0 if jetzt - self.befreien_ab < 0.3 or hinten < 0.10 \
+                    else -(hw.u0 + (0.1 if hinten > 0.25 else 0.03))
                 self.pwm_alt = (p, p)
                 self.app_info = "weicht aus: zurueck, neuer Weg"
                 return p, p

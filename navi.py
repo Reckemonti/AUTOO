@@ -18,6 +18,8 @@ _dreht = False        # Wegverfolgung dreht gerade auf der Stelle (Hysterese)
 # 02.12.2026) -> weiteste Ecke 0,141 m. Schutzzone = Ecke + 1 cm (dreht das Auto, ueberstreicht es diesen Kreis).
 AUTO_RADIUS = 0.151   # m, Waende werden so weit verbreitert
 NAH = 0.45            # m, naeher an einer Wand kostet extra
+WAND_ABSTAND = 0.07  # m: so viel Luft zwischen Auto und Wand plant der Weg mindestens (Nico 03.12.: 5-10 cm).
+                     # Geht es nur enger (schmale Tuere), plant er ohne diese Reserve (nie aufgeben).
 GLATT_RESERVE = 0.06  # m: eine Abkuerzung (gerade Linie) muss so viel mehr Abstand zur Wand haben als die Schutzzone
 UNBEKANNT_KOSTEN = 6.0   # unbekannte Zelle kostet so viel mehr wie freie (Weg bleibt lieber im Bekannten)
 
@@ -36,7 +38,7 @@ def _verbreitern(belegt, r_zellen):
     return out
 
 
-def raster(slam, extra=None):
+def raster(slam, extra=None, rand=WAND_ABSTAND):
     """Planungsraster aus der Karte: (sperre, kosten, x0, y0). Index [i, j] = Zeile (y), Spalte (x)."""
     i0, i1, j0, j1 = slam.box
     i0, j0 = max(0, i0 - 4), max(0, j0 - 4)
@@ -55,7 +57,7 @@ def raster(slam, extra=None):
         belegt[ii[ok], jj[ok]] = True
     # Unbekannt (grau) ist nicht gesperrt, nur teuer: um Ecken sieht der LiDAR beim Scannen oft nur streifend hin,
     # dort ist die Karte nicht sicher "frei". Waende bleiben gesperrt, vor Unerwartetem haelt das Auto (STOP_ABSTAND).
-    sperre = _verbreitern(belegt, AUTO_RADIUS / ZELLE)
+    sperre = _verbreitern(belegt, (AUTO_RADIUS + rand) / ZELLE)
     # Moeglichst mittig fahren (Nico 03.12.): je naeher an einer Wand, desto teurer, in Stufen bis 0,9 m Abstand.
     # Direkt an der Wand kostet ein Meter 6,5 mal so viel wie in der Mitte des Raums.
     kosten = np.ones(belegt.shape)
@@ -65,7 +67,7 @@ def raster(slam, extra=None):
     x0 = (j0 - slam.cx) * slam.res
     y0 = (i0 - slam.cy) * slam.res
     # Abkuerzungen (gerade Linien) nur mit genug Abstand, sonst wuerden sie den mittigen Weg wieder an die Wand ziehen
-    raster.glatt_frei = ~_verbreitern(belegt, (AUTO_RADIUS + GLATT_RESERVE) / ZELLE) & frei
+    raster.glatt_frei = ~_verbreitern(belegt, (AUTO_RADIUS + rand + GLATT_RESERVE) / ZELLE) & frei
     raster.glatt_mitte = ~_verbreitern(belegt, 0.40 / ZELLE) & frei
     return sperre, kosten, x0, y0
 
@@ -84,8 +86,14 @@ def _naechste_freie(sperre, i, j, r):
 
 
 def planen(slam, start_xy, ziel_xy, max_knoten=250000, extra=None):
-    """Weg von start nach ziel als Liste [(x, y), ...] in m, oder None (kein Weg). extra = zusaetzliche Hindernis-Punkte."""
-    sperre, kosten, x0, y0 = raster(slam, extra)
+    """Weg von start nach ziel als Liste [(x, y), ...] in m, oder None (kein Weg). extra = zusaetzliche Hindernis-Punkte.
+    Zuerst mit WAND_ABSTAND Luft zur Wand; nur wenn es so keinen Weg gibt, ohne diese Reserve."""
+    p = _planen(slam, start_xy, ziel_xy, max_knoten, extra, WAND_ABSTAND)
+    return p if p is not None else _planen(slam, start_xy, ziel_xy, max_knoten, extra, 0.0)
+
+
+def _planen(slam, start_xy, ziel_xy, max_knoten, extra, rand):
+    sperre, kosten, x0, y0 = raster(slam, extra, rand)
     h, w = sperre.shape
     zelle = lambda x, y: (int((y - y0) / ZELLE), int((x - x0) / ZELLE))
     si, sj = zelle(*start_xy)
@@ -94,7 +102,7 @@ def planen(slam, start_xy, ziel_xy, max_knoten=250000, extra=None):
         return None
     sperre = sperre.copy()
     # Start: das Auto steht oft nahe an einer Wand -> kleinen Bereich um den Start freigeben
-    r = int(math.ceil(AUTO_RADIUS / ZELLE))
+    r = int(math.ceil((AUTO_RADIUS + rand) / ZELLE))
     sperre[max(0, si - r):si + r + 1, max(0, sj - r):sj + r + 1] &= False
     if sperre[gi, gj]:
         q = _naechste_freie(sperre, gi, gj, 5)
