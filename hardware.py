@@ -12,6 +12,9 @@ except ImportError:   # am PC
 
 
 TRIM_DATEI = os.path.join(os.path.dirname(os.path.abspath(__file__)), "trim.txt")
+# PWM-Frequenz fuer die Motoren (Nico 03.12.2026): tief = mehr Kraft bei langsamer Fahrt (TT-Motoren am L298N / DRV8833).
+# Ersetzt PWM_FREQ aus einstellungen.h (1000 Hz), ohne den C++-Regler neu zu bauen. Zurueck auf 1000 = alter Stand.
+PWM_FREQ = 200
 TRIM_START = 0.10   # Auto zog beim Test (02.12.2026) nach links: rechte Seite etwas schwaecher
 
 
@@ -47,11 +50,11 @@ class Hardware:
         if not self.echt:
             return
         if p >= 0:
-            lgpio.tx_pwm(self.h, in2, self.hw.pwmFreq, 0)
-            lgpio.tx_pwm(self.h, in1, self.hw.pwmFreq, duty)
+            lgpio.tx_pwm(self.h, in2, PWM_FREQ, 0)
+            lgpio.tx_pwm(self.h, in1, PWM_FREQ, duty)
         else:
-            lgpio.tx_pwm(self.h, in1, self.hw.pwmFreq, 0)
-            lgpio.tx_pwm(self.h, in2, self.hw.pwmFreq, duty)
+            lgpio.tx_pwm(self.h, in1, PWM_FREQ, 0)
+            lgpio.tx_pwm(self.h, in2, PWM_FREQ, duty)
 
     def setze_trim(self, t):
         """Geradeauslauf: t > 0 = rechte Seite schwaecher (Auto zieht sonst nach links), t < 0 = linke Seite schwaecher."""
