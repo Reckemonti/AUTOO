@@ -40,7 +40,8 @@ MODI = ["bereit", "Countdown", "Fahrt", "Motortest", "Sensoranzeige", "Karte sca
 VORNE_LIDAR, HINTEN_LIDAR, SEITE = 0.055, 0.190, 0.066
 LIDAR_VOR_DREHPUNKT = 0.065                       # LiDAR sitzt so weit vor dem Drehpunkt (Bezugspunkt der Karte)
 ECKE_RADIUS = math.hypot(HINTEN_LIDAR - LIDAR_VOR_DREHPUNKT, SEITE)   # weiteste Ecke vom Drehpunkt (0,141 m)
-RAMPE = 1.5           # PWM pro Sekunde: so schnell darf die Kraft beim Anfahren steigen (weniger Durchdrehen)
+RAMPE = 0.5           # PWM pro Sekunde: so schnell darf die Kraft beim Anfahren steigen (Nico 03.12.: sanfter, war 1,5;
+                      # weniger Zickzack, mehr Zeit zum Rechnen). Bremsen bleibt sofort.
 NAV_TEMPO_MAX = 1.0   # m/s, hoechstes Tempo beim Flaggen-Abfahren (Regler in der App)
 JOY_TIMEOUT = 0.5   # s: kommt so lange kein Joystick-Signal vom Handy, bleibt das Auto stehen (Totmann)
 TEST = [(0.4, 0, 0.7), (0, 0, 0.3), (-0.4, 0, 0.7), (0, 0, 0.3), (0, 0.4, 0.7), (0, 0, 0.3), (0, -0.4, 0.7), (0, 0, 0.3)]

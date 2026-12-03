@@ -42,6 +42,7 @@ class Slam:
         self.pose = np.zeros(3)                              # x, y (m), theta (rad); Start = 0, 0, 0
         self.v = np.zeros(3)                                 # letzte Bewegung pro Umdrehung
         self.pfad = [(0.0, 0.0)]
+        self.weg = [(0.0, 0.0)]   # alle befahrenen Punkte (bleibt bei Standort setzen, wird mitgespeichert): dort ist sicher frei
         self.scans = 0
         self.guete = 0.0
         self.box = [self.cy, self.cy, self.cx, self.cx]   # benutzter Bereich (i0, i1, j0, j1)
@@ -151,6 +152,8 @@ class Slam:
             self._eintragen(px, py)
         self.scans += 1
         self.pfad.append((float(self.pose[0]), float(self.pose[1])))
+        if not self.weg or math.hypot(self.pose[0] - self.weg[-1][0], self.pose[1] - self.weg[-1][1]) > 0.05:
+            self.weg.append((float(self.pose[0]), float(self.pose[1])))
         wx, wy = self._welt(self.pose, px, py)
         self.letzte_punkte = np.stack([wx, wy], 1).astype(np.float32)
         return True
@@ -234,7 +237,7 @@ class Slam:
 
     def als_datei(self, pfad):
         np.savez_compressed(pfad, L=self.L, S=self.S, box=np.array(self.box), flaggen=np.array(self.flaggen, float).reshape(-1, 2),
-                            zonen=np.array(self.zonen, float).reshape(-1, 4), F=self.F,
+                            zonen=np.array(self.zonen, float).reshape(-1, 4), F=self.F, weg=np.array(self.weg, float).reshape(-1, 2),
                             pose=self.pose, res=self.res, nx=self.nx, ny=self.ny, cx=self.cx, cy=self.cy)
 
     def aus_datei(self, pfad):
@@ -249,6 +252,7 @@ class Slam:
         self.box = [int(v) for v in z["box"]]
         self.flaggen = [tuple(map(float, f)) for f in z["flaggen"]]
         self.zonen = [tuple(map(float, f)) for f in z["zonen"]] if "zonen" in z.files else []
+        self.weg = [tuple(map(float, f)) for f in z["weg"]] if "weg" in z.files else []   # aeltere Karten: ohne Fahrweg
         self.scans = 1000   # Karte hat Inhalt: im Bereit-Modus nur orten, nie mit falscher Lage hineinschreiben
 
     def speichern(self, ordner):
@@ -375,7 +379,7 @@ def _handler(z, befehle, intern):
                     if c in ("go", "stop", "mot", "s", "hand", "flaggen", "orten", "rundum", "erkunden"):
                         befehle.put(c)                        # an das Hauptprogramm (Motoren)
                         return self._send(200, "text/plain", b"ok")
-                    if c in ("karte_neu", "karte_speichern", "karte_laden", "flagge_weg", "flaggen_weg", "zone_weg", "zonen_weg"):
+                    if c in ("karte_neu", "karte_speichern", "karte_laden", "flagge_weg", "flaggen_weg", "zone_weg", "zonen_weg", "wege_weg"):
                         intern.put((c,))                      # an die Karte
                         return self._send(200, "text/plain", b"ok")
                 if u.path == "/navtempo":                     # Tempo Flaggen-Abfahren (m/s)
@@ -568,6 +572,9 @@ def prozess(eingang, befehle, lidar_x, port_web=8080, zur_steuerung=None, flagge
             melde("Letzte Sperrzone entfernt.")
         elif c == "zonen_weg":
             slam.zonen = []; nav["plan_idx"] = -1; melde("Alle Sperrzonen entfernt.")
+        elif c == "wege_weg":   # blaue Linien (befahrene Wege) loeschen, z. B. um danach die beste Route neu vorzufahren
+            slam.weg = []; slam.pfad = [(float(slam.pose[0]), float(slam.pose[1]))]; nav["plan_idx"] = -1
+            melde("Blaue Linien gelöscht. Jetzt die gewünschte Route von Hand fahren und «Karte speichern».")
         elif c == "standort":
             slam.setze_pose(m[1], m[2], m[3]); melde("Standort gesetzt.")
         with z.lock:

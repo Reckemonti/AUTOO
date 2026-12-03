@@ -151,6 +151,11 @@
         <div class="kopf"><b id="zone-titel">Sperrzonen</b><span class="klein">2 Ecken antippen</span></div>
         <div class="reihe2"><button id="z-weg" data-name="Letzte Sperrzone löschen">Letzte löschen</button><button id="z-alle" data-name="Alle Sperrzonen löschen">Alle löschen</button></div>
       </div>
+      <div class="gruppe">
+        <div class="kopf"><b>Blaue Linie (gefahrene Wege)</b></div>
+        <div class="klein">Auf der blauen Linie fährt das Auto am liebsten. Für eine neue beste Route: löschen, die Route einmal von Hand fahren, «Karte speichern».</div>
+        <button id="w-alle" data-name="Blaue Linien löschen">🗑️ Blaue Linien löschen</button>
+      </div>
       <button id="abfahren" class="gruen gross2" data-name="Flaggen abfahren">▶ Flaggen abfahren</button>
       <label class="sl"><span>Tempo</span><b id="navV">–</b><input type="range" id="navtempo" min="0.1" max="1.0" step="0.05" value="0.35"></label>
       <div class="reihe"><button id="nt-lang" data-name="Tempo langsam">🐢 Langsam</button><button id="nt-mittel" data-name="Tempo mittel">Mittel</button><button id="nt-schnell" data-name="Tempo schnell">🐇 Schnell</button></div>
@@ -331,6 +336,7 @@ $('rundum').onclick = () => befehl('rundum');
 $('m-zone').onclick = () => tippWahl('zone', 'Sperrzone: auf die erste Ecke tippen, dann auf die gegenüberliegende Ecke.');
 $('z-weg').onclick = () => befehl('zone_weg');
 $('z-alle').onclick = () => befehl('zonen_weg');
+zweimal('w-alle', '🗑️ Blaue Linien löschen', () => befehl('wege_weg'));
 $('erkunden').onclick = $('erkunden2').onclick = () => befehl('erkunden');
 $('mot2').onclick = () => { const b = $('mot2'); if (b.dataset.ok) { delete b.dataset.ok; b.textContent = 'Motortest (aufbocken!)'; befehl('mot'); } else { b.dataset.ok = 1; b.textContent = 'Aufgebockt? Nochmals'; setTimeout(() => { delete b.dataset.ok; b.textContent = 'Motortest (aufbocken!)'; }, 4000); } };
 $('tempo').oninput = () => { $('tempoV').textContent = $('tempo').value + ' %'; };

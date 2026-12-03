@@ -1,7 +1,8 @@
 """Flaggen abfahren: Wegplanung auf der Karte (A*) und Wegverfolgung.
 
 planen(): laeuft im Karten-Prozess. Raster 10 cm aus der Karte, Waende um den Auto-Radius verbreitert, unbekannte Flaechen
-          teuer (lieber im Bekannten fahren, aber um schlecht gescannte Ecken herum geht es trotzdem), Naehe zu Waenden kostet extra (Weg bleibt in der Mitte).
+          gesperrt (nur durch bekanntes Gebiet fahren, Nico 03.12.), schon befahrene Wege sind frei und billig (der Weg
+          folgt gern der blauen Linie), Naehe zu Waenden kostet extra (Weg bleibt in der Mitte).
 folgen(): laeuft im Hauptprogramm, 50 mal pro Sekunde. Zielpunkt 0,45 m voraus auf dem Weg: ist er mehr als 40 Grad
           neben der Fahrtrichtung, dreht das Auto auf der Stelle, sonst faehrt es mit Lenken.
 """
@@ -22,7 +23,8 @@ WAND_ABSTAND = 0.07  # m: so viel Luft zwischen Auto und Wand plant der Weg mind
                      # Geht es nur enger (schmale Tuere), plant er ohne diese Reserve (nie aufgeben).
 KURVE_INNEN = 0.30   # m, Automitte bis Wand beim Kurve-innen-Nehmen (Auto-Ecke 0,14 -> ~15 cm Luft)
 GLATT_RESERVE = 0.06  # m: eine Abkuerzung (gerade Linie) muss so viel mehr Abstand zur Wand haben als die Schutzzone
-UNBEKANNT_KOSTEN = 6.0   # unbekannte Zelle kostet so viel mehr wie freie (Weg bleibt lieber im Bekannten)
+BEFAHREN_R = 0.10   # m: um jeden schon befahrenen Punkt gilt die Karte als sicher frei (das Auto war ja dort)
+WEG_FAKTOR = 0.5    # Kosten pro Zelle auf schon befahrenem Weg (freier Boden: 1 bis 6,5) -> Weg folgt der blauen Linie
 
 
 def _verbreitern(belegt, r_zellen):
@@ -66,21 +68,40 @@ def raster(slam, extra=None, rand=WAND_ABSTAND):
         for zx0, zy0, zx1, zy1 in zonen:
             belegt |= ((yy[:, None] >= zy0) & (yy[:, None] <= zy1)) & ((xx[None, :] >= zx0) & (xx[None, :] <= zx1))
         frei &= ~belegt
-    # Unbekannt (grau) ist nicht gesperrt, nur teuer: um Ecken sieht der LiDAR beim Scannen oft nur streifend hin,
-    # dort ist die Karte nicht sicher "frei". Waende bleiben gesperrt, vor Unerwartetem haelt das Auto (STOP_ABSTAND).
-    sperre = _verbreitern(belegt, (AUTO_RADIUS + rand) / ZELLE)
+    # Schon befahrener Weg (blaue Linie, auch aus frueheren Fahrten): dort war das Auto, also frei
+    befahren = np.zeros(belegt.shape, bool)
+    weg = getattr(slam, "weg", None)
+    if weg is not None and len(weg):
+        w_ = np.asarray(weg, np.float64)
+        teile = [w_]
+        if len(w_) > 1:   # Luecken bis 0,3 m fuellen (Spruenge vom Standort-Setzen nicht verbinden)
+            d = np.hypot(*(w_[1:] - w_[:-1]).T)
+            for t in (0.25, 0.5, 0.75):
+                m = d < 0.3
+                teile.append(w_[:-1][m] + (w_[1:][m] - w_[:-1][m]) * t)
+        w_ = np.vstack(teile)
+        jj = ((w_[:, 0] - x0) / ZELLE).astype(int)
+        ii = ((w_[:, 1] - y0) / ZELLE).astype(int)
+        ok = (ii >= 0) & (ii < belegt.shape[0]) & (jj >= 0) & (jj < belegt.shape[1])
+        befahren[ii[ok], jj[ok]] = True
+        befahren = _verbreitern(befahren, BEFAHREN_R / ZELLE) & ~belegt
+    frei |= befahren
+    # Unbekannt (grau) ist gesperrt (Nico 03.12.: keine Annahmen, nur wo die Karte sicher frei ist oder schon befahren).
+    # Waende sind verbreitert gesperrt, vor Unerwartetem haelt das Auto (STOP_ABSTAND).
+    sperre = _verbreitern(belegt, (AUTO_RADIUS + rand) / ZELLE) | ~frei
     # Moeglichst mittig fahren (Nico 03.12.): je naeher an einer Wand, desto teurer, in Stufen bis 0,9 m Abstand.
     # Direkt an der Wand kostet ein Meter 6,5 mal so viel wie in der Mitte des Raums.
     kosten = np.ones(belegt.shape)
     for r, c in ((0.25, 2.0), (0.35, 1.5), (NAH + 0.05, 1.0), (0.70, 0.6), (0.90, 0.4)):
         kosten += np.where(_verbreitern(belegt, r / ZELLE), c, 0.0)
-    kosten += np.where(frei, 0.0, UNBEKANNT_KOSTEN)
+    kosten = np.where(befahren, WEG_FAKTOR, kosten)   # befahrener Weg: billig, auch nahe an Waenden (dort fuhr das Auto ja)
     raster.frei, raster.belegt = frei, belegt
     # Abkuerzungen (gerade Linien) nur mit genug Abstand, sonst wuerden sie den mittigen Weg wieder an die Wand ziehen
     raster.glatt_frei = ~_verbreitern(belegt, (AUTO_RADIUS + rand + GLATT_RESERVE) / ZELLE) & frei
     # Kurven innen nehmen (Nico 03.12.: Linkskurve eher links, Rechtskurve eher rechts, spart Zeit): Abkuerzungen duerfen
     # bis KURVE_INNEN an eine Wand heran. Auf Geraden bleibt der Weg mittig (gerade Abkuerzung = Mittellinie).
     raster.glatt_mitte = ~_verbreitern(belegt, max(KURVE_INNEN, AUTO_RADIUS + rand + 0.05) / ZELLE) & frei
+    raster.befahren = befahren
     return sperre, kosten, x0, y0
 
 
@@ -121,6 +142,7 @@ def _planen(slam, start_xy, ziel_xy, max_knoten, extra, rand):
         if q is None:
             return None
         gi, gj = q
+    hf = float(kosten.min())   # Schaetzung nie zu hoch (sonst nimmt A* den direkten Weg statt der billigen blauen Linie)
     nb = [(-1, 0, 1.0), (1, 0, 1.0), (0, -1, 1.0), (0, 1, 1.0), (-1, -1, 1.414), (-1, 1, 1.414), (1, -1, 1.414), (1, 1, 1.414)]
     g = {(si, sj): 0.0}
     vor = {}
@@ -148,7 +170,7 @@ def _planen(slam, start_xy, ziel_xy, max_knoten, extra, rand):
             if ng < g.get((a, b), 1e18):
                 g[(a, b)] = ng
                 vor[(a, b)] = (i, j)
-                heapq.heappush(offen, (ng + math.hypot(a - gi, b - gj), a, b))
+                heapq.heappush(offen, (ng + hf * math.hypot(a - gi, b - gj), a, b))
     else:
         return None
     if (gi, gj) not in g:
@@ -157,7 +179,10 @@ def _planen(slam, start_xy, ziel_xy, max_knoten, extra, rand):
     while zellen[-1] != (si, sj):
         zellen.append(vor[zellen[-1]])
     zellen.reverse()
-    zellen = _glaetten(zellen, raster.glatt_mitte)   # Abkuerzungen: in Kurven innen, mit >= KURVE_INNEN Wandabstand
+    ok = raster.glatt_mitte
+    if raster.befahren.any():   # nahe der blauen Linie nur Abkuerzungen auf ihr (sonst schneidet er Bogen der Linie ab)
+        ok = ok & (raster.befahren | ~_verbreitern(raster.befahren, 0.6 / ZELLE))
+    zellen = _glaetten(zellen, ok)   # Abkuerzungen: in Kurven innen, mit >= KURVE_INNEN Wandabstand
     pfad = [(x0 + (b + 0.5) * ZELLE, y0 + (a + 0.5) * ZELLE) for a, b in zellen]
     return _verdichten(pfad, 0.10)
 
