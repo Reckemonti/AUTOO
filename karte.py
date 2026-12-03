@@ -342,6 +342,19 @@ def _handler(z, befehle, intern):
                 self.end_headers()
                 self.wfile.write(body)
                 return
+            if self.path.split("?")[0] in ("/gespeichert/karte.npz", "/gespeichert/karte.png"):   # gespeicherte Karte herunterladen
+                name = self.path.split("?")[0].rsplit("/", 1)[1]
+                f = os.path.join(KARTEN, name)
+                if not os.path.exists(f):
+                    return self._send(404, "text/plain; charset=utf-8", "noch keine Karte gespeichert".encode())
+                body = open(f, "rb").read()
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png" if name.endswith(".png") else "application/octet-stream")
+                self.send_header("Content-Disposition", 'attachment; filename="%s_%s"' % (time.strftime("%Y-%m-%d_%H%M", time.localtime(os.path.getmtime(f))), name))
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if self.path.startswith("/karte.pgm"):
                 p = z.status.get("fahrt_ordner", "")
                 f = os.path.join(p, "karte.pgm")
