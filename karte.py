@@ -22,8 +22,9 @@ HIER = os.path.dirname(os.path.abspath(__file__))
 
 
 class Slam:
-    # Raster: x (Startrichtung, Gang) von -10 bis +100 m, y (quer) von -35 bis +35 m. Der Gang darf bis 85 m lang sein.
-    def __init__(self, x_min=-10.0, x_max=100.0, y_halb=35.0, res=0.05, lidar_x=0.065):
+    # Raster: x (Startrichtung) von -60 bis +110 m, y (quer) von -60 bis +60 m (03.12.: vorher -10..100 / +-35 m, die
+    # Fahrten kamen bis x -9,9 und y 34,8 -> Waende dahinter wurden abgeschnitten). Speicher etwa 140 MB.
+    def __init__(self, x_min=-60.0, x_max=110.0, y_halb=60.0, res=0.05, lidar_x=0.065):
         self.res = res
         self.nx = int((x_max - x_min) / res)
         self.ny = int(2 * y_halb / res)
@@ -255,20 +256,40 @@ class Slam:
         self.pfad = [(float(x), float(y))]
 
     def als_datei(self, pfad):
-        np.savez_compressed(pfad, L=self.L, S=self.S, box=np.array(self.box), flaggen=np.array(self.flaggen, float).reshape(-1, 2),
-                            zonen=np.array(self.zonen, float).reshape(-1, 4), F=self.F, weg=np.array(self.weg, float).reshape(-1, 2),
-                            pose=self.pose, res=self.res, nx=self.nx, ny=self.ny, cx=self.cx, cy=self.cy)
+        """Nur den benutzten Ausschnitt speichern (kleine Datei, schnell); Lage des Ausschnitts in «ausschnitt»."""
+        i0, i1, j0, j1 = self.box
+        i0, j0 = max(0, i0 - 20), max(0, j0 - 20)
+        i1, j1 = min(self.ny, i1 + 21), min(self.nx, j1 + 21)
+        n = self.fein
+        np.savez_compressed(pfad, L=self.L[i0:i1, j0:j1], S=self.S[i0:i1, j0:j1], F=self.F[i0 * n:i1 * n, j0 * n:j1 * n],
+                            ausschnitt=np.array([i0, j0]), fein=n, box=np.array(self.box),
+                            flaggen=np.array(self.flaggen, float).reshape(-1, 2), zonen=np.array(self.zonen, float).reshape(-1, 4),
+                            weg=np.array(self.weg, float).reshape(-1, 2), pose=self.pose, res=self.res, nx=self.nx, ny=self.ny,
+                            cx=self.cx, cy=self.cy)
 
     def aus_datei(self, pfad):
+        """Laedt neue (Ausschnitt) und alte Karten (ganzes Raster, auch mit anderer Rastergroesse): der Inhalt wird so
+        eingesetzt, dass jeder Punkt dieselben Meter-Koordinaten behaelt (Flaggen, Wege, Sperrzonen passen weiter)."""
         z = np.load(pfad)
-        if int(z["nx"]) != self.nx or int(z["ny"]) != self.ny or float(z["res"]) != self.res:
-            raise ValueError("Karte hat ein anderes Raster")
+        if abs(float(z["res"]) - self.res) > 1e-9:
+            raise ValueError("Karte hat eine andere Zellgroesse")
         self.reset()
-        self.L[:] = z["L"]
-        self.S[:] = z["S"]
-        if "F" in z.files and z["F"].shape == self.F.shape:   # aeltere Karten ohne feine Schicht: bleibt leer, fuellt sich
-            self.F[:] = z["F"]
-        self.box = [int(v) for v in z["box"]]
+        di, dj = self.cy - int(z["cy"]), self.cx - int(z["cx"])   # Verschiebung alte -> neue Zellen
+        a0, b0 = (int(v) for v in z["ausschnitt"]) if "ausschnitt" in z.files else (0, 0)
+
+        def einsetzen(ziel, quelle, oi, oj):   # quelle mit linker oberer Ecke (oi, oj) in ziel, Raender abschneiden
+            h, w = quelle.shape
+            zi0, zj0 = max(0, oi), max(0, oj)
+            zi1, zj1 = min(ziel.shape[0], oi + h), min(ziel.shape[1], oj + w)
+            if zi1 > zi0 and zj1 > zj0:
+                ziel[zi0:zi1, zj0:zj1] = quelle[zi0 - oi:zi1 - oi, zj0 - oj:zj1 - oj]
+        einsetzen(self.L, z["L"], a0 + di, b0 + dj)
+        einsetzen(self.S, z["S"], a0 + di, b0 + dj)
+        n = self.fein
+        if "F" in z.files and int(z["fein"] if "fein" in z.files else n) == n:   # aeltere Karten ohne feine Schicht: fuellt sich
+            einsetzen(self.F, z["F"], (a0 + di) * n, (b0 + dj) * n)
+        b = [int(v) for v in z["box"]]
+        self.box = [max(0, b[0] + di), min(self.ny - 1, b[1] + di), max(0, b[2] + dj), min(self.nx - 1, b[3] + dj)]
         self.flaggen = [tuple(map(float, f)) for f in z["flaggen"]]
         self.zonen = [tuple(map(float, f)) for f in z["zonen"]] if "zonen" in z.files else []
         self.weg = [tuple(map(float, f)) for f in z["weg"]] if "weg" in z.files else []   # aeltere Karten: ohne Fahrweg
