@@ -15,6 +15,7 @@ import numpy as np
 ZELLE = 0.10          # m, Planungsraster
 SPUR = 0.30           # m, wirksame Spur: Panzerlenkung rutscht in Kurven, braucht mehr Unterschied als die echten 13 cm
 _dreht = False        # Wegverfolgung dreht gerade auf der Stelle (Hysterese)
+_k_alt = 0.0          # geglaettete Lenkung (Kruemmung) vom letzten Schritt
 # Auto ab Bezugspunkt: vorne 0,12 m, hinten 0,125 m, seitlich 0,066 m (LiDAR 0,065 m vor dem Bezugspunkt, Masse Nico
 # 02.12.2026) -> weiteste Ecke 0,141 m. Schutzzone = Ecke + 1 cm (dreht das Auto, ueberstreicht es diesen Kreis).
 AUTO_RADIUS = 0.151   # m, Waende werden so weit verbreitert
@@ -309,7 +310,7 @@ def folgen(pose, pfad, einst, vorne_frei):
     # Auf der Stelle drehen ab 55 Grad, weiterfahren erst unter 20 Grad (sonst wechselt es dauernd: ruckelt)
     # Auf der Stelle drehen ab 60 Grad, bis unter 30 Grad (den Rest macht die Kurve). Volle Kraft dreht schnell, der LiDAR
     # sieht aber nur 10 mal pro Sekunde: unter 90 Grad darum in Stoessen (0,12 s drehen, 0,2 s warten) -> kein Ueberdrehen
-    global _dreht
+    global _dreht, _k_alt
     # Kurz vor der Flagge (Nico 03.12.: «fing kurz vor dem Ziel an herumzudrehen»): dort springt der Winkel zum Ziel schon
     # bei kleinem seitlichem Versatz stark -> erst ab 110 Grad auf der Stelle drehen, sonst sanft im Bogen hinfahren
     an, bis = (110, 60) if rest < 0.6 else (60, 30)
@@ -317,13 +318,18 @@ def folgen(pose, pfad, einst, vorne_frei):
         if einst.get("dreh_frei", 9.9) < 0.03:
             return 0.0, 0.0, "Hindernis vorne: zum Drehen zu eng"   # -> zurueck und neu planen
         _dreht = True
+        _k_alt = 0.0
         p = einst["dreh_pwm"] * (1 if fehler > 0 else -1)
         # (frueher in Stoessen, weil 100 % zu schnell drehte; jetzt regelt die Steuerung das Drehtempo auf 35-100 Grad/s)
         return -p, p, "dreht zum Weg (%.0f Grad)" % math.degrees(fehler)
     _dreht = False
     # Pure Pursuit: Kreisbogen zum Zielpunkt, Kruemmung k = 2 sin(fehler) / Abstand; Raeder innen/aussen mit v -+ w*Spur/2
-    ld = max(0.3, float(math.hypot(ziel[0] - x, ziel[1] - y)))
+    # Kurz vor der Flagge nicht so scharf lenken (Fahrten 03.12.: Zickzack kurz vor dem Ziel)
+    ld = max(0.45 if rest < 0.8 else 0.3, float(math.hypot(ziel[0] - x, ziel[1] - y)))
     k = max(-2.5, min(2.5, 2.0 * math.sin(fehler) / ld))
+    # Lenkung glaetten (50 mal pro Sekunde, ~0,1 s): die Lage kommt nur 10 mal pro Sekunde und springt etwas
+    k = _k_alt + 0.35 * (k - _k_alt)
+    _k_alt = k
     # Frei? vorne_frei ist entweder eine Funktion(k): Weg bis das GANZE Auto auf diesem Bogen etwas beruehrt (m),
     # oder (alt) der kleinste LiDAR-Abstand vorne
     if callable(vorne_frei):

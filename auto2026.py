@@ -40,6 +40,8 @@ MODI = ["bereit", "Countdown", "Fahrt", "Motortest", "Sensoranzeige", "Karte sca
 VORNE_LIDAR, HINTEN_LIDAR, SEITE = 0.055, 0.190, 0.066
 LIDAR_VOR_DREHPUNKT = 0.065                       # LiDAR sitzt so weit vor dem Drehpunkt (Bezugspunkt der Karte)
 ECKE_RADIUS = math.hypot(HINTEN_LIDAR - LIDAR_VOR_DREHPUNKT, SEITE)   # weiteste Ecke vom Drehpunkt (0,141 m)
+KRAFT_ANPASSEN = False   # Kraft beim Flaggen-Abfahren automatisch nachstellen (Nico 03.12.: aus, machte mehr Probleme
+                         # als es half, z. B. Hochschaukeln bis PWM 3; die Bodenkalibrierung liefert die Werte). True = wieder an
 RAMPE = 0.5           # PWM pro Sekunde: so schnell darf die Kraft beim Anfahren steigen (Nico 03.12.: sanfter, war 1,5;
                       # weniger Zickzack, mehr Zeit zum Rechnen). Bremsen bleibt sofort.
 NAV_TEMPO_MAX = 1.0   # m/s, hoechstes Tempo beim Flaggen-Abfahren (Regler in der App)
@@ -53,6 +55,18 @@ def aus(*a):
 
 
 _pi_cache = [0.0, None]
+
+
+def entsaettigen(pl, pr):
+    """Hoechstens PWM 1, aber der Unterschied links/rechts (= Lenken) bleibt: beide gleich viel zuruecknehmen.
+    Frueher schnitt der Motor-Treiber jede Seite einzeln auf 1 ab -> bei 2,2 / 1,4 fuhren beide Seiten 1 = geradeaus."""
+    m = max(abs(pl), abs(pr))
+    if m <= 1.0:
+        return pl, pr
+    if pl * pr > 0:
+        zu = m - 1.0
+        return math.copysign(max(0.0, abs(pl) - zu), pl), math.copysign(max(0.0, abs(pr) - zu), pr)
+    return pl / m, pr / m
 
 
 def pi_zustand():
@@ -657,22 +671,26 @@ class Auto:
             if all(e[4] for e in h):          # die ganze Zeit auf der Stelle gedreht
                 dth = sum(abs((b[3] - a[3] + math.pi) % (2 * math.pi) - math.pi) for a, b in zip(h, h[1:]))
                 self.dreh_anpassen(self.dreh_pwm_ad, dth / dt)
-            elif pl * pr > 0 and not any(e[4] for e in h):
+            elif KRAFT_ANPASSEN and pl * pr > 0 and not any(e[4] for e in h):
                 soll = ((abs(pl) - hw.u0) + (abs(pr) - hw.u0)) / 2 * hw.kV
                 ist = math.hypot(h[-1][1] - h[0][1], h[-1][2] - h[0][2]) / dt
                 pm = (abs(self.pwm[0]) + abs(self.pwm[1])) / 2   # wirklich ausgegebene Kraft (nach dem Faktor)
                 if ist > 0.05:   # tiefste Kraft, bei der er sicher gefahren ist (Untergrenze fuer U0)
                     self.u0_gesehen = min(getattr(self, "u0_gesehen", 1.0), pm)
-                if soll > 0.04:
+                # Kein Hochschaukeln (Fahrten 03.12.: Faktor lief bis 2, PWM 2-3, beim Abschneiden auf 1 ging das Lenken
+                # verloren): nur nachstellen, wenn die Rampe nicht mehr bremst und die Kraft nicht schon am Anschlag ist
+                frei_regeln = not getattr(self, "rampe_aktiv", False) and max(abs(self.pwm[0]), abs(self.pwm[1])) < 0.97
+                if soll > 0.04 and frei_regeln:
                     f = (soll / max(ist, 0.02)) ** 0.5
-                    self.v_faktor = max(0.25, min(2.0, self.v_faktor * max(0.75, min(1.25, f))))
+                    self.v_faktor = max(0.25, min(1.5, self.v_faktor * max(0.75, min(1.25, f))))
                     if self.v_faktor <= 0.3 and ist > 1.5 * soll and hw.u0 > max(0.25, getattr(self, "u0_gesehen", 0.28) - 0.03):
                         # schon bei der Untergrenze zu schnell: er faehrt also schon mit weniger Kraft -> U0 tiefer
                         hw.u0 = max(0.25, getattr(self, "u0_gesehen", 0.28) - 0.03, hw.u0 - 0.02)
                         self.v_faktor = min(1.0, self.v_faktor * 1.1)
-        if pl * pr > 0 and self.v_faktor != 1.0:
+        if KRAFT_ANPASSEN and pl * pr > 0 and self.v_faktor != 1.0:
             g = lambda p: p if abs(p) <= hw.u0 else math.copysign(hw.u0 + (abs(p) - hw.u0) * self.v_faktor, p)
             pl, pr = g(pl), g(pr)
+        pl, pr = entsaettigen(pl, pr)
         return pl, pr
 
     def griff_regler(self, pl, pr, dt, jetzt):
@@ -747,6 +765,9 @@ class Auto:
             self.pwm_alt = (pl, pr)
             return pl, pr
 
+        pl, pr = entsaettigen(pl, pr)
+        self.rampe_aktiv = False
+
         def anpassen(p, alt):
             if p != 0.0 and abs(p) > hw.u0:
                 p = (1 if p > 0 else -1) * (hw.u0 + (abs(p) - hw.u0) * self.griff)
@@ -754,6 +775,8 @@ class Auto:
                 return p
             if alt * p <= 0:                                     # Anfahren / Richtungswechsel: ab U0 (darunter steht er)
                 alt = math.copysign(hw.u0, p)
+            if abs(p - alt) > RAMPE * dt:
+                self.rampe_aktiv = True
             return alt + max(-RAMPE * dt, min(RAMPE * dt, p - alt))
         pl, pr = anpassen(pl, self.pwm_alt[0]), anpassen(pr, self.pwm_alt[1])
         self.pwm_alt = (pl, pr)

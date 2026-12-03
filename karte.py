@@ -661,7 +661,12 @@ def prozess(eingang, befehle, lidar_x, port_web=8080, zur_steuerung=None, flagge
             melde("Punkt erreicht." if nav.get("ziele") else "Flagge %d erreicht." % (nav["idx"] + 1))
             nav["idx"] += 1
         jetzt = time.monotonic()
-        if nav["idx"] < len(fl) and (nav["plan_idx"] != nav["idx"] or jetzt - nav["t_plan"] > 3.0 or not nav["pfad"]):
+        # Neu planen: neue Flagge, kein Weg, etwas Neues im Weg (plan_idx = -1) oder das Auto ist > 0,25 m neben dem Weg.
+        # Nicht mehr einfach alle 3 s (Fahrten 03.12.: jeder neue Weg beginnt etwas anders -> Zickzack vor dem Ziel)
+        ab = 0.0
+        if nav["pfad"] and jetzt - nav["t_plan"] > 3.0:
+            P_ = np.asarray(nav["pfad"]); ab = float(np.hypot(P_[:, 0] - x, P_[:, 1] - y).min())
+        if nav["idx"] < len(fl) and (nav["plan_idx"] != nav["idx"] or ab > 0.25 or not nav["pfad"]):
             from navi import planen
             temp = nav["temp"][1] if nav.get("temp") and jetzt - nav["temp"][0] < 60.0 else np.zeros((0, 2))
             live = nav.get("live")
