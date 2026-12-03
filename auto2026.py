@@ -51,6 +51,40 @@ def aus(*a):
     print(*a, flush=True)
 
 
+_pi_cache = [0.0, None]
+
+
+def pi_zustand():
+    """Zustand des Pi fuer die App (alle 2 s neu gelesen): Temperatur, Auslastung, Unterspannung (Nico 03.12.2026).
+    Unterspannung = Powerbank/Akku liefert zu wenig: genau das liess den Pi vorher abstuerzen."""
+    jetzt = time.monotonic()
+    if _pi_cache[1] is not None and jetzt - _pi_cache[0] < 2.0:
+        return _pi_cache[1]
+    z = {"temp": None, "last": None, "unter": False, "war_unter": False, "drossel": False}
+    try:
+        z["temp"] = round(int(open("/sys/class/thermal/thermal_zone0/temp").read()) / 1000.0, 1)
+    except (OSError, ValueError):
+        pass
+    try:
+        z["last"] = round(min(100.0, os.getloadavg()[0] / (os.cpu_count() or 1) * 100.0))
+    except (OSError, AttributeError):
+        pass
+    t = None
+    try:
+        t = int(open("/sys/devices/platform/soc/soc:firmware/get_throttled").read().strip(), 16)
+    except (OSError, ValueError):
+        try:
+            import subprocess
+            r = subprocess.run(["vcgencmd", "get_throttled"], capture_output=True, text=True, timeout=1)
+            t = int(r.stdout.strip().split("=")[1], 16)
+        except Exception:
+            pass
+    if t is not None:   # Bit 0 = jetzt zu wenig Spannung, 16 = seit dem Einschalten schon mal, 2/3 = jetzt gebremst
+        z["unter"], z["war_unter"], z["drossel"] = bool(t & 1), bool(t & 0x10000), bool(t & 0xC)
+    _pi_cache[0], _pi_cache[1] = jetzt, z
+    return z
+
+
 def scan_min(a, d, mitte, halb):
     """kleinster gueltiger Abstand im Bereich mitte +- halb (Grad), 0 = nichts"""
     if a is None or len(a) == 0:
@@ -154,7 +188,7 @@ class Auto:
             "rechts": scan_min(a, d, 270, 5), "hdg": z["hdg"], "soll": z["cmdHdg"], "pwm": list(self.pwm),
             "wechsel": self.wechsel_txt[-10:], "protokoll_datei": self.protokoll_pfad,
             "fahrt_ordner": self.ordner, "trim": self.hw.trim, "nav_tempo": self.nav_tempo, "nav_tempo_max": NAV_TEMPO_MAX,
-            "version": self.version,
+            "version": self.version, "pi": pi_zustand(),
             "kalib": {"aktiv": self.kalib_aktiv, "boeden": kalibrieren.boeden(), "text": self.kalib_text,
                       "lernen_an": self.lernen_an, "gelernt": self.lerner.text() if self.lerner else "",
                       "gelernt_letzte": self.lerner.letzte if self.lerner else ""},
@@ -887,6 +921,12 @@ class Auto:
                     self.stop("Programmfehler, siehe journalctl")
                 except Exception:
                     self.mode = 0
+            if time.monotonic() - getattr(self, "karte_check", 0.0) > 2.0:
+                self.karte_check = time.monotonic()
+                if not self.karte.is_alive():   # Karten-Prozess (App, Karte) abgestuerzt: ganz neu starten, systemd startet wieder
+                    self.hw.motoren(0, 0)
+                    aus("Karten-Prozess beendet: Programm startet neu (systemd)")
+                    os._exit(1)
             naechst += TAKT
             warte = naechst - time.monotonic()
             if warte > 0:

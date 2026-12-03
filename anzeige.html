@@ -43,6 +43,7 @@
   header { position:sticky; top:0; z-index:10; }
   .pille { font:600 12px system-ui; padding:3px 9px; border-radius:12px; background:var(--fl2); color:var(--mu); }
   .pille.gut { background:#1b5e20; color:#c8e6c9; } .pille.schlecht { background:#7f1d1d; color:#fecaca; } .pille.aktiv { background:var(--ak); color:#1b1206; }
+  #stromwarn { width:100%; background:#c62828; color:#fff; font:700 14px system-ui; padding:4px 8px; border-radius:6px; }
   #kopfinfo { width:100%; font:600 14px system-ui; color:var(--ge); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   nav.unten { position:fixed; left:0; right:0; bottom:0; z-index:15; background:var(--fl); box-shadow:0 -4px 14px #0007;
               padding:8px max(12px, env(safe-area-inset-right, 0px)) calc(8px + env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px));
@@ -88,6 +89,7 @@
   <span class="pille" id="p-modus">–</span>
   <span id="verb">verbinde …</span>
   <div id="kopfinfo">–</div>
+  <div id="stromwarn" hidden></div>
 </header>
 <nav class="unten">
   <button class="stop gross" data-name="STOP">STOP</button>
@@ -185,6 +187,7 @@
     <details class="box" id="sys">
       <summary><b>System: Update, Neustart, WLAN</b></summary>
       <div class="klein" id="version">Version: –</div>
+      <div class="klein" id="pi-info">Pi: –</div>
       <div class="reihe2"><button id="s-update" class="blau" data-name="Update">⬇️ Update</button><button id="s-neustart" data-name="Neustart">🔁 Neustart</button></div>
       <div class="klein">Update holt die neuste Version von GitHub (Pi braucht Internet über den Hotspot) und startet den Pi neu, wenn es etwas Neues gab. Nur im Stand.</div>
       <button id="mot2" data-name="Motortest">🔧 Motortest (Auto zuerst aufbocken)</button>
@@ -504,6 +507,11 @@ async function holen() {
     if (s.kalib) kalibZeig(s.kalib, s.modus === 'Boden kalibrieren' ? s.info : '');
     // neue Programmversion auf dem Pi (nach «Update holen») -> App selbst neu laden
     if (s.version) { if (!window.appVersion) window.appVersion = s.version; else if (s.version !== window.appVersion) location.reload(); }
+    const pi = s.pi || {};   // Zustand vom Pi: Unterspannung = Powerbank liefert zu wenig
+    const warn = pi.unter ? '⚡ Zu wenig Strom am Pi! Powerbank/Kabel prüfen' : pi.drossel ? '🔥 Pi bremst (zu heiss oder zu wenig Strom)' : '';
+    $('stromwarn').textContent = warn; $('stromwarn').hidden = !warn;
+    $('pi-info').textContent = 'Pi: ' + (pi.temp != null ? pi.temp.toFixed(0) + ' °C' : '–') + ', Last ' + (pi.last != null ? pi.last + ' %' : '–') +
+      ', Strom ' + (pi.unter ? 'ZU WENIG' : pi.war_unter ? 'ok (war seit dem Einschalten schon zu wenig)' : 'ok');
     $('verb').textContent = 'verbunden'; $('verb').style.color = '#81c995';
     $('info').textContent = s.info || '–';
     $('kopfinfo').textContent = s.info && s.info !== s.modus ? s.info : ''; $('kopfinfo').hidden = !$('kopfinfo').textContent;
