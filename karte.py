@@ -164,6 +164,8 @@ class Slam:
             self.hdg_alt = hdg_deg
         self.odo_alt = odo
         self.pose = neu
+        if eintragen == "wenn_gut":   # Karte verbessern: nur eintragen, wenn die Ortung sicher passt (sonst verschmiert sie)
+            eintragen = self.guete >= 0.4
         if eintragen:   # beim Flaggen-Abfahren nur orten, die gespeicherte Karte bleibt wie sie ist
             self._eintragen(px, py)
         self.scans += 1
@@ -393,7 +395,7 @@ def _handler(z, befehle, intern):
                     return self._system(u.path.split("/system/", 1)[1], q)
                 if u.path.startswith("/befehl/"):
                     c = u.path.split("/befehl/", 1)[1].strip().lower()
-                    if c in ("go", "stop", "mot", "s", "hand", "flaggen", "orten", "rundum", "erkunden"):
+                    if c in ("go", "stop", "mot", "s", "hand", "flaggen", "orten", "rundum", "erkunden", "verbessern"):
                         befehle.put(c)                        # an das Hauptprogramm (Motoren)
                         return self._send(200, "text/plain", b"ok")
                     if c in ("karte_neu", "karte_speichern", "karte_laden", "flagge_weg", "flaggen_weg", "zone_weg", "zonen_weg", "wege_weg"):
@@ -776,6 +778,10 @@ def prozess(eingang, befehle, lidar_x, port_web=8080, zur_steuerung=None, flagge
             if nav["erkunden"]:
                 nav["ziele"] = None
                 melde("Erkunden: faehrt selbst zu allen unbekannten Stellen (Sperrzonen werden gemieden).")
+            if len(m) > 2 and m[2] == "verbessern":
+                fl = nav.get("ziele") or []
+                melde("Karte verbessern: faehrt zu %s, scannt unterwegs alle paar Meter rundum." % (
+                    "%.1f / %.1f m" % tuple(fl[0]) if fl else "?"))
             if not m[1]:
                 nav["ziele"] = None
                 nav["temp"] = None
@@ -802,6 +808,8 @@ def prozess(eingang, befehle, lidar_x, port_web=8080, zur_steuerung=None, flagge
         elif art == "status":
             with z.lock:
                 z.status = m[1]
+        elif art == "karte_speichern":   # vom Hauptprogramm (Karte verbessern fertig)
+            intern_befehl(("karte_speichern",))
         elif art == "speichern":
             try:
                 slam.speichern(m[1])
@@ -822,10 +830,12 @@ def prozess(eingang, befehle, lidar_x, port_web=8080, zur_steuerung=None, flagge
             # eintragen: Wettbewerb und Karte scannen immer; Flaggen nie (nur orten); bereit nur, solange die Karte leer ist
             # kalib (Boden kalibrieren) wie Karte scannen, aber ohne Weg aus der PWM (odo None): sonst misst man das Modell mit
             eintragen = modus in ("wettbewerb", "hand", "kalib", "erkunden") or (modus == "bereit" and slam.scans < 3)
+            if modus == "verbessern":   # Karte verbessern: eintragen, aber nur bei sicherer Ortung
+                eintragen = "wenn_gut"
             slam.scan(a, d, hdg, odo, eintragen)
-            if modus in ("flaggen", "erkunden") and nav["aktiv"]:
+            if modus in ("flaggen", "erkunden", "verbessern") and nav["aktiv"]:
                 live_hindernisse()
-            if modus in ("flaggen", "erkunden"):   # sonst (z. B. von Hand nach dem Flaggen-Abfahren) nicht planen
+            if modus in ("flaggen", "erkunden", "verbessern"):   # sonst (z. B. von Hand nach dem Flaggen-Abfahren) nicht planen
                 navigation()
             if modus in ("orten", "hand", "kalib") and zur_steuerung is not None:
                 try:

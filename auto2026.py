@@ -48,9 +48,14 @@ NAV_TEMPO_MAX = 1.0   # m/s, hoechstes Tempo beim Flaggen-Abfahren (Regler in de
 JOY_TIMEOUT = 0.5   # s: kommt so lange kein Joystick-Signal vom Handy, bleibt das Auto stehen (Totmann)
 TEST = [(0.4, 0, 0.7), (0, 0, 0.3), (-0.4, 0, 0.7), (0, 0, 0.3), (0, 0.4, 0.7), (0, 0, 0.3), (0, -0.4, 0.7), (0, 0, 0.3)]
 TAKT = 0.02   # 50 Hz wie auf dem ESP32
-DREH_GRAD_PRO_SCAN = 10.0   # Drehen auf der Stelle: so viel Grad pro LiDAR-Umdrehung (0,1 s), Karte verliert sich nicht
-DREH_STOSS_START = 0.04     # s, erster Stoss mit voller Kraft nach jeder neuen Lage (wird nachgestellt)
-DREH_STOSS_MAX = 0.09       # s, laengster Stoss (fast durchgehend)
+# Drehen auf der Stelle: fluessig statt in Stoessen (03.12. abends: Stoesse waren zu ruckelig). Kurzer Anstoss mit voller
+# Kraft (Haftreibung), dann durchgehend mit geregelter Kraft, sodass das Auto gleichmaessig ~70 Grad/s dreht (7 Grad pro
+# LiDAR-Umdrehung: die Karte verliert sich nicht). Bleibt es stehen, kommt ein neuer Anstoss.
+DREH_RATE = math.radians(70)       # rad/s, Soll-Drehtempo
+DREH_RATE_MIN = math.radians(25)   # rad/s, langsamstes Drehtempo kurz vor dem Ziel-Winkel
+DREH_ANSTOSS = 0.07                # s, Anstoss mit voller Kraft (NAV_DREH_PWM) beim Losdrehen und wenn es stehen bleibt
+DREH_HALTE_START = 0.65            # Kraft nach dem Anstoss beim allerersten Drehen (danach gelernt)
+VERBESSERN_ABSTAND = 10.0          # m: «Karte verbessern» haelt nach so viel Weg an und scannt einmal rundum
 
 
 def aus(*a):
@@ -60,15 +65,18 @@ def aus(*a):
 _pi_cache = [0.0, None]
 
 
-def entsaettigen(pl, pr):
-    """Hoechstens PWM 1, aber der Unterschied links/rechts (= Lenken) bleibt: beide gleich viel zuruecknehmen.
-    Frueher schnitt der Motor-Treiber jede Seite einzeln auf 1 ab -> bei 2,2 / 1,4 fuhren beide Seiten 1 = geradeaus."""
+def entsaettigen(pl, pr, u0=0.40):
+    """Hoechstens PWM 1, die Kurve bleibt gleich eng. Das Tempo eines Rades ist (PWM - U0) * kV: darum wird der Anteil
+    ueber U0 bei beiden Seiten im gleichen Verhaeltnis verkleinert (gleiches Tempo-Verhaeltnis = gleiche Kurve).
+    Frueher wurden beide Seiten um gleich viel PWM zurueckgenommen: das innere Rad fiel fast auf U0 (steht), die Kurve
+    wurde etwa doppelt so eng wie geplant (Fahrten 03.12.: Schlenker nach jedem Anfahren)."""
     m = max(abs(pl), abs(pr))
     if m <= 1.0:
         return pl, pr
-    if pl * pr > 0:
-        zu = m - 1.0
-        return math.copysign(max(0.0, abs(pl) - zu), pl), math.copysign(max(0.0, abs(pr) - zu), pr)
+    if pl * pr > 0 and m > u0 + 1e-6:
+        f = (1.0 - u0) / (m - u0)
+        g = lambda p: p if abs(p) <= u0 else math.copysign(u0 + (abs(p) - u0) * f, p)
+        return g(pl), g(pr)
     return pl / m, pr / m
 
 
@@ -376,7 +384,7 @@ class Auto:
             self.orten_pruef = (time.monotonic(), 0.0)
             self.app_info = "Umgebung scannen: dreht 1 mal" if self.orten_scan else "Standort pruefen: dreht 4 mal auf der Stelle"
             aus(self.app_info)
-        elif c in ("flaggen", "erkunden"):
+        elif c in ("flaggen", "erkunden", "verbessern"):
             if self.mode not in (0, 4):
                 aus("Erst STOP, dann Flaggen abfahren.")
                 return
@@ -384,9 +392,13 @@ class Auto:
                 self.letzter_grund = "LiDAR liefert keine Daten"
                 return
             self.erkunden = c == "erkunden"
+            self.verbessern = c == "verbessern"
+            # Karte verbessern: Weg seit dem letzten Rundum-Scan, laufender Rundum-Scan (None = faehrt), Ende-Scan
+            self.vb = {"weg": 0.0, "xy": None, "dreh": None, "th": None, "t": 0.0, "ende": False}
             self.mode, self.nav = 6, None
-            self.app_info = "Erkunden: sucht unbekannte Stellen" if self.erkunden else "Flaggen abfahren: Weg wird geplant"
-            self.an_karte(("nav", True, "erkunden") if self.erkunden else ("nav", True))
+            self.app_info = "Erkunden: sucht unbekannte Stellen" if self.erkunden else \
+                ("Karte verbessern: Weg wird geplant" if self.verbessern else "Flaggen abfahren: Weg wird geplant")
+            self.an_karte(("nav", True, c) if c != "flaggen" else ("nav", True))
             aus(self.app_info)
         else:
             aus("Befehle: go (Start), stop, s (Zustand), sensor (LiDAR laufend, stop beendet), mot (Motortest, aufbocken!), log")
@@ -484,11 +496,11 @@ class Auto:
             self.umdr_alt = self.lid.umdrehungen
             sa, sd = self.lid.letzter_scan
             z = self.ctl.zustand()
-            modus = {2: "wettbewerb", 5: "hand", 6: "erkunden" if getattr(self, "erkunden", False) else "flaggen", 7: "hand" if getattr(self, "orten_scan", False) else "orten",
+            modus = {2: "wettbewerb", 5: "hand", 6: "erkunden" if getattr(self, "erkunden", False) else ("verbessern" if getattr(self, "verbessern", False) else "flaggen"), 7: "hand" if getattr(self, "orten_scan", False) else "orten",
                      8: "kalib"}.get(self.mode, "bereit")
             if modus == "wettbewerb":
                 hdg, odo = z["hdg"], z["odo"]
-            elif modus in ("hand", "flaggen", "erkunden"):
+            elif modus in ("hand", "flaggen", "erkunden", "verbessern"):
                 hdg, odo = None, self.odo_modell
             else:
                 hdg, odo = None, None
@@ -638,6 +650,48 @@ class Auto:
             return 9.9
         return float(s[int(np.argmax(treffer))])
 
+    # ---------------- Karte verbessern ----------------
+    def verbessern_schritt(self, jetzt, idx, n):
+        """Karte verbessern (Wunsch 03.12.): zum Ziel fahren, nach je VERBESSERN_ABSTAND m anhalten und einmal rundum
+        drehen (die Karte traegt dabei alles ein, was der LiDAR sieht), am Ziel nochmals rundum, dann Karte speichern.
+        Rueckgabe: None = normal weiterfahren, (pl, pr, info) = dreht rundum, "fertig" = gespeichert und gestoppt."""
+        vb, lage = self.vb, self.lage
+        if lage[3] > vb["t"]:   # neue Lage: Weg bzw. Drehung zaehlen
+            if vb["dreh"] is not None:
+                if vb["th"] is not None:
+                    vb["dreh"] += abs((lage[2] - vb["th"] + math.pi) % (2 * math.pi) - math.pi)
+                vb["th"] = lage[2]
+            else:
+                # Weg in Stuecken von >= 0,3 m zaehlen: das Zittern der Ortung (1-2 cm pro Lage) zaehlt so nicht mit
+                s = math.hypot(lage[0] - vb["xy"][0], lage[1] - vb["xy"][1]) if vb["xy"] is not None else 0.0
+                if vb["xy"] is None or s > 1.5:   # Start oder Sprung der Ortung: neu ansetzen
+                    vb["xy"] = (lage[0], lage[1])
+                elif s >= 0.3:
+                    vb["weg"] += s
+                    vb["xy"] = (lage[0], lage[1])
+            vb["t"] = lage[3]
+        if vb["dreh"] is None:   # faehrt: Zeit fuer einen Rundum-Scan?
+            if idx >= n:
+                vb["ende"] = True
+            elif vb["weg"] < VERBESSERN_ABSTAND:
+                return None
+            vb["dreh"], vb["th"], self.dreh_st = 0.0, lage[2], None
+            aus("Karte verbessern: Rundum-Scan%s" % (" am Ziel" if vb["ende"] else " nach %.1f m" % vb["weg"]))
+        zu_eng = self.freiraum()[2] < 0.03
+        if vb["dreh"] >= 2 * math.pi or zu_eng:   # einmal rundum (oder zu eng zum Drehen): weiter bzw. fertig
+            if zu_eng:
+                aus("Karte verbessern: zu eng zum Drehen, Rundum-Scan ausgelassen")
+            vb["dreh"], vb["weg"], vb["xy"], self.dreh_st = None, 0.0, (lage[0], lage[1]), None
+            if vb["ende"]:
+                self.an_karte(("karte_speichern",))
+                self.stop("Karte verbessert und gespeichert")
+                self.letzter_grund = "ZIEL: Karte verbessert und gespeichert"
+                return "fertig"
+            return None
+        pl, pr = self.dreh_regeln(-1.0, 1.0, jetzt)
+        return pl, pr, "Karte verbessern: scannt rundum %.0f %%%s" % (
+            min(100.0, vb["dreh"] / (2 * math.pi) * 100), " (am Ziel, danach speichern)" if vb["ende"] else "")
+
     # ---------------- Tempo und Drehen mit der Karte nachregeln ----------------
     # Echte Fahrten 03.12.: das PWM-Modell stimmt bei wenig Kraft nicht (Flaggen: 0,3-0,4 m/s statt 0,20) und auf der
     # Stelle dreht er mit 0,8 schon 200-350 Grad/s (LiDAR sieht nur 10 mal pro Sekunde). Darum: messen und nachstellen.
@@ -648,39 +702,52 @@ class Auto:
         return self.dreh_pwm_ad
 
     def dreh_regeln(self, pl, pr, jetzt, rest=None, staerke=1.0):
-        """Drehen auf der Stelle in Stoessen, im Takt des LiDAR (Nico 03.12. abends: schnelles Drehen -> Karte verloren).
-        Die Motoren brauchen zum Drehen volle Kraft (langsam bleiben sie stehen). Darum: nach jeder neuen Lage aus der Karte
-        einen kurzen Stoss mit voller Kraft, dann warten bis zur naechsten Lage. Die Stosslaenge wird nachgestellt, sodass
-        pro LiDAR-Umdrehung nur ~10 Grad gedreht wird (Karte sieht das Auto fast still -> sichere Ortung).
-        Anfahren: Stoesse beginnen kurz und werden laenger (aufbauend); zum Schluss (rest klein) weniger Grad pro Stoss.
+        """Drehen auf der Stelle, fluessig (Nico 03.12. abends: Stoesse im LiDAR-Takt waren zu ruckelig).
+        1. Anstoss: DREH_ANSTOSS s mit voller Kraft (NAV_DREH_PWM), sonst bricht die Haftreibung nicht.
+        2. Danach durchgehend mit der Halte-Kraft. Bei jeder neuen Lage aus der Karte wird das Drehtempo gemessen und die
+           Halte-Kraft nachgestellt (Ziel DREH_RATE, zum Schluss langsamer). Die Halte-Kraft wird fuer das naechste Drehen
+           gemerkt, so beginnt jede Drehung gleich mit der passenden Kraft.
+        3. Bleibt das Auto stehen (2 Lagen hintereinander fast keine Drehung): neuer Anstoss und etwas mehr Halte-Kraft.
+        4. Keine frische Lage (> 0,25 s): anhalten (nicht blind drehen), danach wieder mit Anstoss beginnen.
+        Weniger Kraft als frueher (Stoesse mit 100 %) heisst auch: weniger Strom, weniger Spannungseinbruch am Pi.
         rest = noch zu drehender Winkel (rad) oder None, staerke 0..1 (Joystick)."""
         if pl * pr >= 0:
             self.dreh_st = None
             return pl, pr
-        st = getattr(self, "dreh_st", None)
+        hw = self.ctl.hw
         lage = self.lage
+        st = getattr(self, "dreh_st", None)
         if st is None:
-            st = self.dreh_st = {"t": lage[3] if lage else 0.0, "th": lage[2] if lage else None,
-                                 "stoss": getattr(self, "dreh_stoss", DREH_STOSS_START), "start": jetzt}
-        soll = math.radians(DREH_GRAD_PRO_SCAN) * max(0.4, min(1.0, staerke))
-        if rest is not None:   # zum Schluss sanft: hoechstens die Haelfte des Rests pro Umdrehung
-            soll = max(math.radians(3), min(soll, 0.5 * rest))
-        if lage and lage[3] > st["t"]:   # neue Lage: Drehung seit der letzten messen, Stoss nachstellen
-            if st["th"] is not None and jetzt - st["start"] > 0.15:
-                d = abs((lage[2] - st["th"] + math.pi) % (2 * math.pi) - math.pi)
-                if d > 1.4 * soll:
-                    st["stoss"] *= 0.7
-                elif d < 0.6 * soll:
-                    st["stoss"] = st["stoss"] * 1.2 + 0.005
-                st["stoss"] = max(0.015, min(DREH_STOSS_MAX, st["stoss"]))
-                self.dreh_stoss = st["stoss"]   # gemerkt fuer das naechste Drehen (Boden)
-            st["t"], st["th"] = lage[3], lage[2]
-        if not lage or jetzt - lage[3] > 0.25:   # keine frische Lage: nicht blind drehen
+            st = self.dreh_st = {"t": lage[3] if lage else 0.0, "th": lage[2] if lage else None, "rate": None,
+                                 "p": getattr(self, "dreh_halte", DREH_HALTE_START), "anstoss_bis": jetzt + DREH_ANSTOSS,
+                                 "steht": 0, "pause": False}
+        soll = DREH_RATE * max(0.4, min(1.0, staerke))
+        if rest is not None:   # zum Schluss sanft: Tempo nimmt mit dem Rest-Winkel ab
+            soll = max(DREH_RATE_MIN, min(soll, 2.5 * rest))
+        if lage and lage[3] > st["t"]:   # neue Lage: Drehtempo messen, Halte-Kraft nachstellen
+            dt = lage[3] - st["t"]
+            if st["th"] is not None and 0.03 < dt < 0.5 and not st["pause"]:
+                ist = abs((lage[2] - st["th"] + math.pi) % (2 * math.pi) - math.pi) / dt
+                st["rate"] = ist if st["rate"] is None else 0.5 * st["rate"] + 0.5 * ist
+                if jetzt > st["anstoss_bis"] + 0.15:   # Messung kurz nach dem Anstoss sagt nichts ueber die Halte-Kraft
+                    f = (soll - st["rate"]) / soll       # > 0: zu langsam
+                    # langsam weniger, schneller mehr Kraft (weniger ist gefaehrlich: unter der Halte-Grenze bleibt er stehen)
+                    boden = max(hw.u0, getattr(self, "dreh_boden", hw.u0))
+                    st["p"] = max(boden, min(hw.navDrehPwm, st["p"] + max(-0.015, min(0.04, 0.10 * f))))
+                    self.dreh_halte = st["p"]
+                    st["steht"] = st["steht"] + 1 if ist < 0.25 * soll else 0
+                    if st["steht"] >= 2:   # bleibt stehen: neu anstossen; diese Kraft reicht nicht -> Untergrenze merken
+                        self.dreh_boden = min(hw.navDrehPwm, st["p"] + 0.04)
+                        st["anstoss_bis"], st["steht"], st["rate"] = jetzt + DREH_ANSTOSS, 0, None
+                        st["p"] = self.dreh_halte = max(self.dreh_boden, st["p"] + 0.05)
+            st["t"], st["th"], st["pause"] = lage[3], lage[2], False
+        if not lage or jetzt - lage[3] > 0.25:   # keine frische Lage: anhalten; beim Weiterdrehen neu anstossen
+            st["pause"], st["anstoss_bis"], st["rate"] = True, 0.0, None
             return 0.0, 0.0
-        if jetzt - lage[3] < st["stoss"]:
-            p = self.ctl.hw.navDrehPwm
-            return math.copysign(p, pl), math.copysign(p, pr)
-        return 0.0, 0.0
+        if st["anstoss_bis"] == 0.0:             # nach einer Pause: Anstoss jetzt beginnen
+            st["anstoss_bis"] = jetzt + DREH_ANSTOSS
+        p = hw.navDrehPwm if jetzt < st["anstoss_bis"] else st["p"]
+        return math.copysign(p, pl), math.copysign(p, pr)
 
     def dreh_anpassen(self, p, rate):
         """rate = gemessene Drehung rad/s. Zu langsam (< 35 Grad/s): mehr Kraft, zu schnell (> 100 Grad/s): weniger."""
@@ -728,7 +795,7 @@ class Auto:
         if KRAFT_ANPASSEN and pl * pr > 0 and self.v_faktor != 1.0:
             g = lambda p: p if abs(p) <= hw.u0 else math.copysign(hw.u0 + (abs(p) - hw.u0) * self.v_faktor, p)
             pl, pr = g(pl), g(pr)
-        pl, pr = entsaettigen(pl, pr)
+        pl, pr = entsaettigen(pl, pr, hw.u0)
         return pl, pr
 
     def griff_regler(self, pl, pr, dt, jetzt):
@@ -803,20 +870,23 @@ class Auto:
             self.pwm_alt = (pl, pr)
             return pl, pr
 
-        pl, pr = entsaettigen(pl, pr)
+        pl, pr = entsaettigen(pl, pr, hw.u0)
         self.rampe_aktiv = False
 
-        def anpassen(p, alt):
-            if p != 0.0 and abs(p) > hw.u0:
-                p = (1 if p > 0 else -1) * (hw.u0 + (abs(p) - hw.u0) * self.griff)
-            if p == 0.0 or abs(p) < abs(alt) and p * alt >= 0:   # anhalten / langsamer: sofort
-                return p
-            if alt * p <= 0:                                     # Anfahren / Richtungswechsel: ab U0 (darunter steht er)
-                alt = math.copysign(hw.u0, p)
-            if abs(p - alt) > RAMPE * dt:
-                self.rampe_aktiv = True
-            return alt + max(-RAMPE * dt, min(RAMPE * dt, p - alt))
-        pl, pr = anpassen(pl, self.pwm_alt[0]), anpassen(pr, self.pwm_alt[1])
+        # Rampe: Anhalten / langsamer sofort. Schneller werden beide Seiten GEMEINSAM (gleicher Anteil des Wegs zum Ziel):
+        # frueher stieg jede Seite einzeln, die schwaechere war zuerst am Ziel -> beim Anfahren eine ungewollte Kurve.
+        def ab(p, alt):          # Startwert: beim Anfahren / Richtungswechsel ab U0 (darunter steht er)
+            return math.copysign(hw.u0, p) if (p != 0.0 and alt * p <= 0) else alt
+
+        def mehr(p, alt):        # wie viel PWM noch zugelegt werden muss (0 = anhalten, langsamer oder schon da)
+            return 0.0 if p == 0.0 or (abs(p) <= abs(alt) and p * alt >= 0) else abs(p - alt)
+        al, ar = ab(pl, self.pwm_alt[0]), ab(pr, self.pwm_alt[1])
+        gross = max(mehr(pl, al), mehr(pr, ar))
+        if gross > RAMPE * dt:
+            self.rampe_aktiv = True
+            f = RAMPE * dt / gross
+            pl = pl if mehr(pl, al) == 0.0 else al + (pl - al) * f
+            pr = pr if mehr(pr, ar) == 0.0 else ar + (pr - ar) * f
         self.pwm_alt = (pl, pr)
         return pl, pr
 
@@ -937,23 +1007,36 @@ class Auto:
                 if n == 0:
                     self.stop("Keine Flaggen gesetzt")
                     return
-                if idx >= n:
+                vb = self.verbessern_schritt(jetzt, idx, n) if getattr(self, "verbessern", False) else None
+                if vb == "fertig":
+                    return
+                if vb is None and idx >= n:
                     self.stop("Alle %d Flaggen erreicht" % n)
                     self.letzter_grund = "ZIEL: alle %d Flaggen erreicht" % n
                     return
-                if not pfad:
+                if vb is not None:   # Karte verbessern: dreht gerade rundum (Fahren pausiert)
+                    pl, pr, info = vb
+                elif not pfad:
                     pl, pr, info = 0.0, 0.0, "sucht naechste unbekannte Stelle" if erk else \
                         ("plant den Weg zur Flagge %d" % (idx + 1) if sperr.get("plant") else "kein Weg zur Flagge %d" % (idx + 1))
                 else:
                     pl, pr, info = navi.folgen(pose, pfad, {"u0": hw.u0, "kV": hw.kV, "tempo": self.nav_tempo,
                                                            "dreh_pwm": self.dreh_start(), "stop": hw.stopAbstand,
                                                            "dreh_frei": self.freiraum()[2]}, self.bahn_frei)
-                pl, pr = self.tempo_regeln(pl, pr, jetzt)
-                if pl * pr < 0:
+                if vb is None:
+                    pl, pr = self.tempo_regeln(pl, pr, jetzt)
+                if pl * pr < 0 and vb is None:
                     pl, pr = self.dreh_regeln(pl, pr, jetzt, rest=navi.dreh_rest)
                 if sperr.get("vorne") and pl + pr > 0 and pl * pr >= 0:   # nie vorwaerts in eine Sperrzone (Treppe)
                     pl, pr, info = 0.0, 0.0, "Hindernis vorne: Sperrzone"
-                self.app_info = ("Erkunden: %s" % info.replace("zur Flagge", "zum naechsten Ziel")) if erk else "Flagge %d von %d: %s" % (idx + 1, n, info)
+                if vb is not None:
+                    self.app_info = info
+                elif getattr(self, "verbessern", False):
+                    self.app_info = "Karte verbessern: %s (Rundum in %.0f m)" % (
+                        info.replace("zur Flagge", "zum Ziel").replace("Flagge 1", "Ziel"),
+                        max(0.0, VERBESSERN_ABSTAND - self.vb["weg"]))
+                else:
+                    self.app_info = ("Erkunden: %s" % info.replace("zur Flagge", "zum naechsten Ziel")) if erk else "Flagge %d von %d: %s" % (idx + 1, n, info)
         if self.mode in (5, 6):
             pl, pr = self.griff_regler(pl, pr, dt, jetzt)
             self.nachlernen(jetzt, pl, pr)

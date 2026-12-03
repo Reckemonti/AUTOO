@@ -33,6 +33,13 @@ Die Werte gelten sofort für «Von Hand fahren» und «Flaggen» und bleiben nac
 Während der Fahrt lernt das Auto selbst nach (Tempo, Kurven, Geradeauslauf; Haken im selben Kasten).
 **Ausführliche Anleitung: [doku/Kalibrieren.md](doku/Kalibrieren.md)**.
 
+## Karte verbessern
+
+App → Reiter **Karte** → **📍 Karte verbessern: Ziel antippen**, dann auf die Karte tippen (im weissen, bekannten Bereich).
+Das Auto fährt dorthin, hält alle 10 m an und dreht sich einmal rundum (scannt), am Ziel nochmals, dann wird die Karte
+gespeichert. Eingetragen wird nur, wenn die Ortung sicher passt (Passung ≥ 40 %). Füllt Lücken, wo der LiDAR beim
+ersten Scannen kein Echo bekam (weit weg, dunkel, Glas).
+
 ## Fahrtenschreiber
 
 Jede Fahrt (Karte scannen, Flaggen, Standort prüfen, Motortest, Wettbewerb) wird automatisch als CSV-Datei

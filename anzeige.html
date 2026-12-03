@@ -130,6 +130,8 @@
       <div class="titel">Karte machen</div>
       <div class="reihe"><button id="hand" class="gruen">🕹️ Von Hand</button><button id="rundum" class="blau" data-name="Umgebung scannen">🔄 Rundum</button><button id="erkunden2" class="blau" data-name="Selbst erkunden">🤖 Selbst</button></div>
       <div class="klein">Von Hand = mit dem Joystick fahren. Rundum = an Ort drehen und scannen. Selbst = das Auto fährt allein überall hin (meidet Sperrzonen).</div>
+      <button id="verbessern" class="blau" data-name="Karte verbessern">📍 Karte verbessern: Ziel antippen</button>
+      <div class="klein">Knopf drücken, dann auf die Karte tippen: das Auto fährt dorthin, hält alle 10 m an und scannt einmal rundum, am Ziel nochmals, dann wird die Karte gespeichert. Das Ziel muss im bekannten (weissen) Bereich liegen.</div>
       <div class="joy" id="joy" aria-label="Joystick"><span style="top:6px;left:50%;transform:translateX(-50%)">vor</span><span style="bottom:6px;left:50%;transform:translateX(-50%)">zurück</span><span style="left:8px;top:50%;transform:translateY(-50%)">links</span><span style="right:8px;top:50%;transform:translateY(-50%)">rechts</span><i id="knopf"></i></div>
       <label class="sl"><span>Tempo von Hand</span><b id="tempoV">60 %</b><input type="range" id="tempo" min="20" max="100" step="5" value="60"></label>
       <div class="titel">Karte</div>
@@ -333,6 +335,9 @@ $('m-flagge').onclick = () => tippWahl('flagge', 'Auf die Karte tippen: nächste
 $('m-punkt').onclick = () => tippWahl('punkt', 'Auf die Karte tippen: das Auto fährt direkt dorthin.');
 $('m-standort').onclick = () => tippWahl('standort', 'Tippe auf die Stelle, wo das Auto steht.');
 $('rundum').onclick = () => befehl('rundum');
+let verbessernWahl = false;
+$('verbessern').onclick = () => { verbessernWahl = !verbessernWahl; $('verbessern').classList.toggle('an', verbessernWahl);
+  $('meldung').textContent = verbessernWahl ? 'Jetzt auf die Karte tippen: dorthin fährt das Auto und verbessert unterwegs die Karte.' : ''; };
 $('m-zone').onclick = () => tippWahl('zone', 'Sperrzone: auf die erste Ecke tippen, dann auf die gegenüberliegende Ecke.');
 $('z-weg').onclick = () => befehl('zone_weg');
 $('z-alle').onclick = () => befehl('zonen_weg');
@@ -437,6 +442,11 @@ function welt(e) {
   return [(cx - v.ox) / v.s, (v.oy - cy) / v.s];
 }
 c.addEventListener('click', (e) => {
+  if (reiter === 'hand' && verbessernWahl) {   // Karte verbessern: Ziel antippen
+    if (gezogen) { gezogen = false; return; }
+    const [x, y] = welt(e); verbessernWahl = false; $('verbessern').classList.remove('an');
+    knopfText = 'Karte verbessern'; post(`/ziel?x=${x.toFixed(2)}&y=${y.toFixed(2)}`).then(() => post('/befehl/verbessern', true)); return;
+  }
   if (reiter !== 'flag') { gezogen = false; return; }
   const [x, y] = welt(e);
   if (gezogen) { gezogen = false; return; }
