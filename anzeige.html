@@ -96,6 +96,7 @@
     <!-- Karte scannen -->
     <div class="box" id="p-hand">
       <div class="reihe2"><button id="hand" class="gruen" style="font-size:18px">🕹️ Von Hand fahren</button><button id="rundum" class="blau" data-name="Umgebung scannen">🔄 Umgebung scannen</button></div>
+      <button id="erkunden2" class="blau" data-name="Selbst erkunden">🤖 Selbst erkunden (Karte machen, Sperrzonen im Reiter Flaggen)</button>
       <div class="joy" id="joy" aria-label="Joystick"><span style="top:6px;left:50%;transform:translateX(-50%)">vor</span><span style="bottom:6px;left:50%;transform:translateX(-50%)">zurück</span><span style="left:8px;top:50%;transform:translateY(-50%)">links</span><span style="right:8px;top:50%;transform:translateY(-50%)">rechts</span><i id="knopf"></i></div>
       <label class="sl"><span>Tempo</span><b id="tempoV">60 %</b><input type="range" id="tempo" min="20" max="100" step="5" value="60"></label>
       <label class="sl"><span>Geradeauslauf (zieht nach links → nach rechts schieben)</span><b id="trimV">–</b><input type="range" id="trim" min="-40" max="40" step="1" value="10"></label>
@@ -116,7 +117,8 @@
 
     <!-- Flaggen -->
     <div class="box" id="p-flag" hidden>
-      <div class="reihe"><button id="m-flagge" class="an">🚩 Flagge setzen</button><button id="m-punkt">📍 Zu Punkt fahren</button><button id="m-standort">📌 Standort</button></div>
+      <div class="reihe"><button id="m-flagge" class="an">🚩 Flagge setzen</button><button id="m-punkt">📍 Zu Punkt fahren</button><button id="m-standort">📌 Standort</button><button id="m-zone">⛔ Sperrzone</button></div>
+      <div class="reihe"><button id="z-weg" data-name="Letzte Sperrzone weg">⛔ Letzte weg</button><button id="z-alle" data-name="Alle Sperrzonen weg">⛔ Alle weg</button><button id="erkunden" class="blau" data-name="Selbst erkunden">🤖 Selbst erkunden</button></div>
       <div class="reihe"><button id="f-weg">Letzte weg</button><button id="f-alle">Alle weg</button><button id="f-speichern" class="blau">Speichern</button></div>
       <button id="abfahren" class="gruen" style="font-size:18px">🚩 Flaggen abfahren</button>
       <label class="sl"><span>Tempo beim Abfahren</span><b id="navV">–</b><input type="range" id="navtempo" min="0.1" max="1.0" step="0.05" value="0.35"></label>
@@ -168,7 +170,7 @@
 <script>
 const $ = (id) => document.getElementById(id);
 const c = $('c'), g = c.getContext('2d');
-let S = {}, K = null, D = null, kimg = null, zoom = null, auto = true, reiter = 'hand', tippModus = 'flagge', standortA = null;
+let S = {}, K = null, D = null, kimg = null, zoom = null, auto = true, reiter = 'hand', tippModus = 'flagge', standortA = null, zoneA = null;
 
 // ---- Rueckmeldung: jeder Knopf blinkt, und es kommt eine Meldung, ob der Befehl beim Pi angekommen ist ----
 let knopfText = '';
@@ -287,11 +289,15 @@ for (const [id, r] of [['t-wett', 'wett'], ['t-hand', 'hand'], ['t-flag', 'flag'
   }
   reiter = r; for (const x of ['wett', 'hand', 'flag']) { $('p-' + x).hidden = x !== r; $('t-' + x).classList.toggle('an', x === r); }
 };
-const tippWahl = (m, txt) => { tippModus = m; standortA = null; for (const k of ['flagge', 'punkt', 'standort']) $('m-' + k).classList.toggle('an', k === m); if (txt) $('meldung').textContent = txt; };
+const tippWahl = (m, txt) => { tippModus = m; standortA = null; zoneA = null; for (const k of ['flagge', 'punkt', 'standort', 'zone']) $('m-' + k).classList.toggle('an', k === m); if (txt) $('meldung').textContent = txt; };
 $('m-flagge').onclick = () => tippWahl('flagge', 'Auf die Karte tippen: nächste Flagge.');
 $('m-punkt').onclick = () => tippWahl('punkt', 'Auf die Karte tippen: das Auto fährt direkt dorthin.');
 $('m-standort').onclick = () => tippWahl('standort', 'Tippe auf die Stelle, wo das Auto steht.');
 $('rundum').onclick = () => befehl('rundum');
+$('m-zone').onclick = () => tippWahl('zone', 'Sperrzone: auf die erste Ecke tippen, dann auf die gegenüberliegende Ecke.');
+$('z-weg').onclick = () => befehl('zone_weg');
+$('z-alle').onclick = () => befehl('zonen_weg');
+$('erkunden').onclick = $('erkunden2').onclick = () => befehl('erkunden');
 $('mot2').onclick = () => { const b = $('mot2'); if (b.dataset.ok) { delete b.dataset.ok; b.textContent = 'Motortest (aufbocken!)'; befehl('mot'); } else { b.dataset.ok = 1; b.textContent = 'Aufgebockt? Nochmals'; setTimeout(() => { delete b.dataset.ok; b.textContent = 'Motortest (aufbocken!)'; }, 4000); } };
 $('tempo').oninput = () => { $('tempoV').textContent = $('tempo').value + ' %'; };
 
@@ -345,6 +351,9 @@ function zeichnen() {
   linie(D.pfad, '#1565c0', 3);
   linie(D.nav_pfad || [], '#f9a825', 5);
   g.fillStyle = '#e53935'; for (const p of D.punkte) g.fillRect(X(p[0]) - 2, Y(p[1]) - 2, 4, 4);
+  g.fillStyle = 'rgba(229,57,53,0.28)'; g.strokeStyle = '#c62828'; g.lineWidth = 2;   // Sperrzonen
+  for (const z of (D.zonen || [])) { const w = (z[2] - z[0]) * v.s, h = (z[3] - z[1]) * v.s; g.fillRect(X(z[0]), Y(z[3]), w, h); g.strokeRect(X(z[0]), Y(z[3]), w, h); }
+  if (zoneA) { g.fillStyle = '#c62828'; g.beginPath(); g.arc(X(zoneA[0]), Y(zoneA[1]), 8, 0, 7); g.fill(); }
   (D.flaggen || []).forEach((f, i) => fahne(X(f[0]), Y(f[1]), i + 1, i === D.nav_idx));
   // Auto in echter Groesse (Masse ab LiDAR-Mitte: vorne 55 mm, hinten 190 mm, links/rechts je 66 mm; LiDAR 65 mm vor dem
   // Bezugspunkt der Karte) + Schutzzone = Radius, um den die Wegplanung die Waende verbreitert (navi.AUTO_RADIUS 0,151 m)
@@ -372,6 +381,10 @@ c.addEventListener('click', (e) => {
   if (gezogen) { gezogen = false; return; }
   if (tippModus === 'punkt') { knopfText = 'Fahre zum Punkt'; post(`/ziel?x=${x.toFixed(2)}&y=${y.toFixed(2)}`).then(() => post('/befehl/flaggen', true)); return; }
   if (tippModus === 'flagge') post(`/flagge?x=${x.toFixed(2)}&y=${y.toFixed(2)}`);
+  else if (tippModus === 'zone') {
+    if (!zoneA) { zoneA = [x, y]; $('meldung').textContent = 'Jetzt auf die gegenüberliegende Ecke tippen.'; zeichnen(); }
+    else { knopfText = 'Sperrzone gesetzt'; post(`/zone?x0=${zoneA[0].toFixed(2)}&y0=${zoneA[1].toFixed(2)}&x1=${x.toFixed(2)}&y1=${y.toFixed(2)}`); zoneA = null; }
+  }
   else if (!standortA) { standortA = [x, y]; $('meldung').textContent = 'Jetzt in die Richtung tippen, in die das Auto schaut.'; zeichnen(); }
   else { const th = Math.atan2(y - standortA[1], x - standortA[0]); knopfText = 'Standort gesetzt, Auto dreht 4 mal zum Prüfen';
     post(`/standort?x=${standortA[0].toFixed(2)}&y=${standortA[1].toFixed(2)}&th=${th.toFixed(3)}`).then(() => setTimeout(() => post('/befehl/orten', true), 600));

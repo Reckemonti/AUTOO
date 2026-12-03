@@ -20,6 +20,7 @@ AUTO_RADIUS = 0.151   # m, Waende werden so weit verbreitert
 NAH = 0.45            # m, naeher an einer Wand kostet extra
 WAND_ABSTAND = 0.07  # m: so viel Luft zwischen Auto und Wand plant der Weg mindestens (Nico 03.12.: 5-10 cm).
                      # Geht es nur enger (schmale Tuere), plant er ohne diese Reserve (nie aufgeben).
+KURVE_INNEN = 0.30   # m, Automitte bis Wand beim Kurve-innen-Nehmen (Auto-Ecke 0,14 -> ~15 cm Luft)
 GLATT_RESERVE = 0.06  # m: eine Abkuerzung (gerade Linie) muss so viel mehr Abstand zur Wand haben als die Schutzzone
 UNBEKANNT_KOSTEN = 6.0   # unbekannte Zelle kostet so viel mehr wie freie (Weg bleibt lieber im Bekannten)
 
@@ -55,6 +56,16 @@ def raster(slam, extra=None, rand=WAND_ABSTAND):
         ii = ((ex[:, 1] - (i0 - slam.cy) * slam.res) / ZELLE).astype(int)
         ok = (ii >= 0) & (ii < belegt.shape[0]) & (jj >= 0) & (jj < belegt.shape[1])
         belegt[ii[ok], jj[ok]] = True
+    x0 = (j0 - slam.cx) * slam.res
+    y0 = (i0 - slam.cy) * slam.res
+    # Sperrzonen (in der App eingezeichnet): fuer die Wegplanung wie Waende, die Ortung sieht sie nicht
+    zonen = getattr(slam, "zonen", None)
+    if zonen:
+        yy = y0 + (np.arange(belegt.shape[0]) + 0.5) * ZELLE
+        xx = x0 + (np.arange(belegt.shape[1]) + 0.5) * ZELLE
+        for zx0, zy0, zx1, zy1 in zonen:
+            belegt |= ((yy[:, None] >= zy0) & (yy[:, None] <= zy1)) & ((xx[None, :] >= zx0) & (xx[None, :] <= zx1))
+        frei &= ~belegt
     # Unbekannt (grau) ist nicht gesperrt, nur teuer: um Ecken sieht der LiDAR beim Scannen oft nur streifend hin,
     # dort ist die Karte nicht sicher "frei". Waende bleiben gesperrt, vor Unerwartetem haelt das Auto (STOP_ABSTAND).
     sperre = _verbreitern(belegt, (AUTO_RADIUS + rand) / ZELLE)
@@ -64,11 +75,12 @@ def raster(slam, extra=None, rand=WAND_ABSTAND):
     for r, c in ((0.25, 2.0), (0.35, 1.5), (NAH + 0.05, 1.0), (0.70, 0.6), (0.90, 0.4)):
         kosten += np.where(_verbreitern(belegt, r / ZELLE), c, 0.0)
     kosten += np.where(frei, 0.0, UNBEKANNT_KOSTEN)
-    x0 = (j0 - slam.cx) * slam.res
-    y0 = (i0 - slam.cy) * slam.res
+    raster.frei, raster.belegt = frei, belegt
     # Abkuerzungen (gerade Linien) nur mit genug Abstand, sonst wuerden sie den mittigen Weg wieder an die Wand ziehen
     raster.glatt_frei = ~_verbreitern(belegt, (AUTO_RADIUS + rand + GLATT_RESERVE) / ZELLE) & frei
-    raster.glatt_mitte = ~_verbreitern(belegt, 0.40 / ZELLE) & frei
+    # Kurven innen nehmen (Nico 03.12.: Linkskurve eher links, Rechtskurve eher rechts, spart Zeit): Abkuerzungen duerfen
+    # bis KURVE_INNEN an eine Wand heran. Auf Geraden bleibt der Weg mittig (gerade Abkuerzung = Mittellinie).
+    raster.glatt_mitte = ~_verbreitern(belegt, max(KURVE_INNEN, AUTO_RADIUS + rand + 0.05) / ZELLE) & frei
     return sperre, kosten, x0, y0
 
 
@@ -145,9 +157,58 @@ def _planen(slam, start_xy, ziel_xy, max_knoten, extra, rand):
     while zellen[-1] != (si, sj):
         zellen.append(vor[zellen[-1]])
     zellen.reverse()
-    zellen = _glaetten(zellen, raster.glatt_mitte)   # Abkuerzungen nur mit >= 0,40 m Wandabstand (bleibt mittig)
+    zellen = _glaetten(zellen, raster.glatt_mitte)   # Abkuerzungen: in Kurven innen, mit >= KURVE_INNEN Wandabstand
     pfad = [(x0 + (b + 0.5) * ZELLE, y0 + (a + 0.5) * ZELLE) for a, b in zellen]
     return _verdichten(pfad, 0.10)
+
+
+def erkunden_ziel(slam, start_xy, meiden=(), min_weg=0.6):
+    """Selbstaendig erkunden (wie ein Staubsaugroboter): naechste erreichbare Grenze zwischen bekannt-frei und unbekannt.
+    Gibt (x, y) in m zurueck oder None (alles erkundet). meiden = Ziele, zu denen es keinen Weg gab."""
+    sperre, _, x0, y0 = raster(slam, None, WAND_ABSTAND)
+    frei, belegt = raster.frei, raster.belegt
+    h, w = sperre.shape
+    unbek = ~frei & ~belegt
+    nb_unbek = np.zeros_like(unbek)
+    nb_unbek[1:, :] |= unbek[:-1, :]; nb_unbek[:-1, :] |= unbek[1:, :]
+    nb_unbek[:, 1:] |= unbek[:, :-1]; nb_unbek[:, :-1] |= unbek[:, 1:]
+    nb_unbek[0, :] = nb_unbek[-1, :] = True   # Rand des Rasters: dahinter ist auch unbekannt
+    nb_unbek[:, 0] = nb_unbek[:, -1] = True
+    grenze = frei & nb_unbek   # darf nahe an einer Wand liegen (Ecken hinter Waenden): Ziel ist dann ein Punkt davor
+    # nur echte Luecken (mind. 3 Grenzzellen beieinander), keine einzelnen Rauschpunkte
+    pad = np.pad(grenze.astype(np.int32), 1)
+    nachbarn = sum(pad[1 + di:h + 1 + di, 1 + dj:w + 1 + dj] for di in (-1, 0, 1) for dj in (-1, 0, 1))
+    grenze &= nachbarn >= 3
+    if not grenze.any():
+        return None
+    si, sj = int((start_xy[1] - y0) / ZELLE), int((start_xy[0] - x0) / ZELLE)
+    if not (0 <= si < h and 0 <= sj < w):
+        return None
+    geht = ~sperre & frei
+    r = int(math.ceil((AUTO_RADIUS + WAND_ABSTAND) / ZELLE))
+    geht[max(0, si - r):si + r + 1, max(0, sj - r):sj + r + 1] = True   # Auto steht evtl. nahe an der Wand
+    from collections import deque
+    dist = np.full((h, w), -1, np.int32)
+    # Ziel: erreichbare Stelle (ausserhalb der Schutzzone) hoechstens 0,4 m von einer Grenze: von dort sieht der LiDAR hin
+    ziel = _verbreitern(grenze, 0.4 / ZELLE) & ~sperre
+    dist[si, sj] = 0
+    q = deque([(si, sj)])
+    besten = []
+    while q:
+        i, j = q.popleft()
+        if ziel[i, j]:
+            x, y = x0 + (j + 0.5) * ZELLE, y0 + (i + 0.5) * ZELLE
+            if math.hypot(x - start_xy[0], y - start_xy[1]) >= min_weg and \
+                    all(math.hypot(x - mx, y - my) > 0.5 for mx, my in meiden):
+                besten.append((x, y))
+                if len(besten) >= 1:
+                    break
+        for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)):
+            a, b = i + di, j + dj
+            if 0 <= a < h and 0 <= b < w and dist[a, b] < 0 and geht[a, b]:
+                dist[a, b] = dist[i, j] + 1
+                q.append((a, b))
+    return besten[0] if besten else None
 
 
 def _glaetten(zellen, ok):

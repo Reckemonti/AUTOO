@@ -45,6 +45,7 @@ class Slam:
         self.hdg_alt = None
         self.odo_alt = None
         self.flaggen = []
+        self.zonen = []    # Sperrzonen (x0, y0, x1, y1) in m: fuer die Wegplanung wie Waende
 
     # ---- Hilfen ----
     def _zelle(self, x, y):
@@ -211,6 +212,7 @@ class Slam:
 
     def als_datei(self, pfad):
         np.savez_compressed(pfad, L=self.L, S=self.S, box=np.array(self.box), flaggen=np.array(self.flaggen, float).reshape(-1, 2),
+                            zonen=np.array(self.zonen, float).reshape(-1, 4),
                             pose=self.pose, res=self.res, nx=self.nx, ny=self.ny, cx=self.cx, cy=self.cy)
 
     def aus_datei(self, pfad):
@@ -222,6 +224,7 @@ class Slam:
         self.S[:] = z["S"]
         self.box = [int(v) for v in z["box"]]
         self.flaggen = [tuple(map(float, f)) for f in z["flaggen"]]
+        self.zonen = [tuple(map(float, f)) for f in z["zonen"]] if "zonen" in z.files else []
         self.scans = 1000   # Karte hat Inhalt: im Bereit-Modus nur orten, nie mit falscher Lage hineinschreiben
 
     def speichern(self, ordner):
@@ -261,6 +264,7 @@ class Zustand:
         self.scans = 0
         self.flaggen = []
         self.nav_pfad = []
+        self.zonen = []
         self.nav_idx = -1
         self.meldung = ""
 
@@ -285,7 +289,7 @@ def _handler(z, befehle, intern):
             if self.path.startswith("/daten"):
                 with z.lock:
                     d = {"status": z.status, "pose": z.pose, "pfad": z.pfad[-3000:], "punkte": z.punkte,
-                         "guete": z.guete, "scans": z.scans, "flaggen": z.flaggen, "nav_pfad": z.nav_pfad,
+                         "guete": z.guete, "scans": z.scans, "flaggen": z.flaggen, "zonen": z.zonen, "nav_pfad": z.nav_pfad,
                          "nav_idx": z.nav_idx, "meldung": z.meldung}
                     if "karte=1" in self.path:
                         d["karte"] = z.karte
@@ -331,10 +335,10 @@ def _handler(z, befehle, intern):
                     return self._system(u.path.split("/system/", 1)[1], q)
                 if u.path.startswith("/befehl/"):
                     c = u.path.split("/befehl/", 1)[1].strip().lower()
-                    if c in ("go", "stop", "mot", "s", "hand", "flaggen", "orten", "rundum"):
+                    if c in ("go", "stop", "mot", "s", "hand", "flaggen", "orten", "rundum", "erkunden"):
                         befehle.put(c)                        # an das Hauptprogramm (Motoren)
                         return self._send(200, "text/plain", b"ok")
-                    if c in ("karte_neu", "karte_speichern", "karte_laden", "flagge_weg", "flaggen_weg"):
+                    if c in ("karte_neu", "karte_speichern", "karte_laden", "flagge_weg", "flaggen_weg", "zone_weg", "zonen_weg"):
                         intern.put((c,))                      # an die Karte
                         return self._send(200, "text/plain", b"ok")
                 if u.path == "/navtempo":                     # Tempo Flaggen-Abfahren (m/s)
@@ -360,6 +364,9 @@ def _handler(z, befehle, intern):
                     return self._send(200, "text/plain", b"ok")
                 if u.path == "/flagge":
                     intern.put(("flagge", float(q["x"]), float(q["y"])))
+                    return self._send(200, "text/plain", b"ok")
+                if u.path == "/zone":                         # Sperrzone (Rechteck aus zwei Ecken)
+                    intern.put(("zone", float(q["x0"]), float(q["y0"]), float(q["x1"]), float(q["y1"])))
                     return self._send(200, "text/plain", b"ok")
                 if u.path == "/ziel":                         # einmal zu diesem Punkt fahren (Flaggen bleiben)
                     intern.put(("ziel", float(q["x"]), float(q["y"])))
@@ -513,10 +520,22 @@ def prozess(eingang, befehle, lidar_x, port_web=8080, zur_steuerung=None, flagge
             melde("Letzte Flagge entfernt.")
         elif c == "flaggen_weg":
             slam.flaggen = []; melde("Alle Flaggen entfernt.")
+        elif c == "zone":
+            x0, x1 = sorted((m[1], m[3])); y0, y1 = sorted((m[2], m[4]))
+            if x1 - x0 >= 0.05 and y1 - y0 >= 0.05:
+                slam.zonen.append((x0, y0, x1, y1)); nav["plan_idx"] = -1
+                melde("Sperrzone %d gesetzt (%.1f x %.1f m). Wird beim Planen wie eine Wand behandelt." % (len(slam.zonen), x1 - x0, y1 - y0))
+        elif c == "zone_weg":
+            if slam.zonen:
+                slam.zonen.pop(); nav["plan_idx"] = -1
+            melde("Letzte Sperrzone entfernt.")
+        elif c == "zonen_weg":
+            slam.zonen = []; nav["plan_idx"] = -1; melde("Alle Sperrzonen entfernt.")
         elif c == "standort":
             slam.setze_pose(m[1], m[2], m[3]); melde("Standort gesetzt.")
         with z.lock:
             z.flaggen = [list(f) for f in slam.flaggen]
+            z.zonen = [[round(v, 2) for v in f] for f in slam.zonen]
             z.pose = [float(slam.pose[0]), float(slam.pose[1]), float(math.degrees(slam.pose[2]))]
             z.karte = slam.bild()
 
@@ -549,12 +568,52 @@ def prozess(eingang, befehle, lidar_x, port_web=8080, zur_steuerung=None, flagge
         else:
             nav["live"] = alt
 
+    def erkunden():
+        """Selbst erkunden: Ziel = naechste Grenze bekannt/unbekannt. False = fertig (alles erkundet)."""
+        from navi import erkunden_ziel
+        x, y = float(slam.pose[0]), float(slam.pose[1])
+        jetzt = time.monotonic()
+        ziel = nav.get("erk_ziel")
+        if ziel and nav["plan_idx"] == 0 and not nav["pfad"]:   # kein Weg dorthin: dieses Ziel meiden
+            nav.setdefault("erk_meiden", []).append(ziel)
+            ziel = None
+        if ziel and math.hypot(ziel[0] - x, ziel[1] - y) < 0.5:   # dort gewesen: nicht nochmals hin (sonst hin und her)
+            nav.setdefault("erk_meiden", []).append(ziel)
+            ziel = None
+        if ziel is None or jetzt - nav.get("erk_t", 0.0) > 4.0:
+            neu = erkunden_ziel(slam, (x, y), nav.get("erk_meiden", []))
+            nav["erk_t"] = jetzt
+            if neu is None:
+                if slam.scans < 5 or jetzt - nav.get("erk_start", jetzt) < 4.0:
+                    return True   # Karte ist noch fast leer: erst ein paar Umdrehungen sammeln
+                return False
+            if ziel is None or math.hypot(neu[0] - ziel[0], neu[1] - ziel[1]) > 0.2:
+                nav["plan_idx"] = -1
+            ziel = neu
+        nav["erk_ziel"] = ziel
+        nav["ziele"], nav["idx"] = [ziel], 0
+        if jetzt - nav.get("erk_start", jetzt) > 900.0:   # nach 15 min aufhoeren
+            return False
+        return True
+
     def navigation():
         if not nav["aktiv"]:
             return
+        if nav.get("erkunden"):
+            if not erkunden():
+                intern_befehl(("karte_speichern",))
+                melde("Erkunden fertig: alles erreichbare ist erkundet, Karte gespeichert.")
+                nav.update(aktiv=False, pfad=[])
+                if zur_steuerung is not None:
+                    try:
+                        zur_steuerung.put_nowait(("nav", (float(slam.pose[0]), float(slam.pose[1]), float(slam.pose[2])),
+                                                  [], 1, 1, time.monotonic(), {"fertig": True}))
+                    except queue.Full:
+                        pass
+                return
         fl = nav.get("ziele") or slam.flaggen
         x, y = float(slam.pose[0]), float(slam.pose[1])
-        while nav["idx"] < len(fl) and math.hypot(fl[nav["idx"]][0] - x, fl[nav["idx"]][1] - y) < flagge_radius:
+        while not nav.get("erkunden") and nav["idx"] < len(fl) and math.hypot(fl[nav["idx"]][0] - x, fl[nav["idx"]][1] - y) < flagge_radius:
             melde("Punkt erreicht." if nav.get("ziele") else "Flagge %d erreicht." % (nav["idx"] + 1))
             nav["idx"] += 1
         jetzt = time.monotonic()
@@ -571,14 +630,23 @@ def prozess(eingang, befehle, lidar_x, port_web=8080, zur_steuerung=None, flagge
             if p is None and extra is not None:   # immer noch kein Weg: nur die Karte (evtl. stand nur kurz ein Mensch da)
                 p = planen(slam, (x, y), fl[nav["idx"]], extra=None)
             nav["t_plan"], nav["plan_idx"] = jetzt, nav["idx"]
-            if p is None:
+            if p is None and nav.get("erkunden"):
+                nav["pfad"] = []
+            elif p is None:
                 melde("Kein Weg zu Flagge %d gefunden (Karte dort unbekannt oder zu eng)." % (nav["idx"] + 1))
                 nav["pfad"] = []
             else:
                 nav["pfad"] = p
         if zur_steuerung is not None:
             try:
-                zur_steuerung.put_nowait(("nav", (x, y, float(slam.pose[2])), nav["pfad"], nav["idx"], len(fl), time.monotonic()))
+                # Harte Sicherung Sperrzonen (Treppen!): darf er vorwaerts / rueckwaerts? (Auto vorne 0,12, hinten 0,125 m)
+                th = float(slam.pose[2])
+                def drin(d, rand):
+                    px, py = x + d * math.cos(th), y + d * math.sin(th)
+                    return any(zx0 - rand <= px <= zx1 + rand and zy0 - rand <= py <= zy1 + rand for zx0, zy0, zx1, zy1 in slam.zonen)
+                sperr = {"vorne": any(drin(d, 0.03) for d in (0.15, 0.22)),
+                         "hinten": any(drin(-d, 0.05) for d in (0.15, 0.25, 0.35, 0.45))}
+                zur_steuerung.put_nowait(("nav", (x, y, th), nav["pfad"], nav["idx"], len(fl), time.monotonic(), sperr))
             except queue.Full:
                 pass
         with z.lock:
@@ -587,6 +655,7 @@ def prozess(eingang, befehle, lidar_x, port_web=8080, zur_steuerung=None, flagge
 
     with z.lock:
         z.flaggen = [list(f) for f in slam.flaggen]
+        z.zonen = [[round(v, 2) for v in f] for f in slam.zonen]
         z.karte = slam.bild()
     t_bild = 0.0
     eltern = os.getppid()
@@ -608,7 +677,12 @@ def prozess(eingang, befehle, lidar_x, port_web=8080, zur_steuerung=None, flagge
         if art == "reset":
             slam.reset()
         elif art == "nav":
-            nav.update(aktiv=m[1], idx=0, pfad=[], plan_idx=-1, live=None)
+            nav.update(aktiv=m[1], idx=0, pfad=[], plan_idx=-1, live=None,
+                       erkunden=len(m) > 2 and m[2] == "erkunden", erk_ziel=None, erk_meiden=[],
+                       erk_start=time.monotonic(), erk_t=0.0)
+            if nav["erkunden"]:
+                nav["ziele"] = None
+                melde("Erkunden: faehrt selbst zu allen unbekannten Stellen (Sperrzonen werden gemieden).")
             if not m[1]:
                 nav["ziele"] = None
                 nav["temp"] = None
@@ -654,9 +728,9 @@ def prozess(eingang, befehle, lidar_x, port_web=8080, zur_steuerung=None, flagge
             _, a, d, hdg, odo, modus = m
             # eintragen: Wettbewerb und Karte scannen immer; Flaggen nie (nur orten); bereit nur, solange die Karte leer ist
             # kalib (Boden kalibrieren) wie Karte scannen, aber ohne Weg aus der PWM (odo None): sonst misst man das Modell mit
-            eintragen = modus in ("wettbewerb", "hand", "kalib") or (modus == "bereit" and slam.scans < 3)
+            eintragen = modus in ("wettbewerb", "hand", "kalib", "erkunden") or (modus == "bereit" and slam.scans < 3)
             slam.scan(a, d, hdg, odo, eintragen)
-            if modus == "flaggen" and nav["aktiv"]:
+            if modus in ("flaggen", "erkunden") and nav["aktiv"]:
                 live_hindernisse()
             navigation()
             if modus in ("orten", "hand", "kalib") and zur_steuerung is not None:

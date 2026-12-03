@@ -324,15 +324,17 @@ class Auto:
             self.orten_pruef = (time.monotonic(), 0.0)
             self.app_info = "Umgebung scannen: dreht 1 mal" if self.orten_scan else "Standort pruefen: dreht 4 mal auf der Stelle"
             aus(self.app_info)
-        elif c == "flaggen":
+        elif c in ("flaggen", "erkunden"):
             if self.mode not in (0, 4):
                 aus("Erst STOP, dann Flaggen abfahren.")
                 return
             if not self.lid.lebt(self.ctl.hw.lidarTimeout):
                 self.letzter_grund = "LiDAR liefert keine Daten"
                 return
-            self.mode, self.nav, self.app_info = 6, None, "Flaggen abfahren: Weg wird geplant"
-            self.an_karte(("nav", True))
+            self.erkunden = c == "erkunden"
+            self.mode, self.nav = 6, None
+            self.app_info = "Erkunden: sucht unbekannte Stellen" if self.erkunden else "Flaggen abfahren: Weg wird geplant"
+            self.an_karte(("nav", True, "erkunden") if self.erkunden else ("nav", True))
             aus(self.app_info)
         else:
             aus("Befehle: go (Start), stop, s (Zustand), sensor (LiDAR laufend, stop beendet), mot (Motortest, aufbocken!), log")
@@ -430,11 +432,11 @@ class Auto:
             self.umdr_alt = self.lid.umdrehungen
             sa, sd = self.lid.letzter_scan
             z = self.ctl.zustand()
-            modus = {2: "wettbewerb", 5: "hand", 6: "flaggen", 7: "hand" if getattr(self, "orten_scan", False) else "orten",
+            modus = {2: "wettbewerb", 5: "hand", 6: "erkunden" if getattr(self, "erkunden", False) else "flaggen", 7: "hand" if getattr(self, "orten_scan", False) else "orten",
                      8: "kalib"}.get(self.mode, "bereit")
             if modus == "wettbewerb":
                 hdg, odo = z["hdg"], z["odo"]
-            elif modus in ("hand", "flaggen"):
+            elif modus in ("hand", "flaggen", "erkunden"):
                 hdg, odo = None, self.odo_modell
             else:
                 hdg, odo = None, None
@@ -680,6 +682,8 @@ class Auto:
                 self.extra = max(0.0, getattr(self, "extra", 0.0) - 0.0002)
             # Rueckwaerts nie anstossen (Nico 03.12.): ganzes Auto mit 5 cm Rand nach hinten pruefen, nicht nur die Spur
             hinten = self.bahn_frei(0.0, laenge=0.5, rand=0.05, rueck=True)
+            if getattr(self, "zone_hinten", False):   # hinten Sperrzone (Treppe): nie rueckwaerts
+                hinten = 0.0
             hinten_frei = hinten > 0.20
             if ((steckt and hindernis_nah) or (self.block_t and jetzt - self.block_t > 1.0)) \
                     and jetzt > getattr(self, "befreien_bis", 0.0) + 1.5:
@@ -824,7 +828,14 @@ class Auto:
             if self.nav is None or jetzt - self.nav[5] > 0.6:
                 pl, pr, self.app_info = 0.0, 0.0, "wartet auf die Ortung in der Karte"
             else:
-                _, pose, pfad, idx, n, _ = self.nav
+                _, pose, pfad, idx, n, _ = self.nav[:6]
+                erk = getattr(self, "erkunden", False)
+                sperr = self.nav[6] if len(self.nav) > 6 else {}
+                self.zone_hinten = sperr.get("hinten", False)
+                if sperr.get("fertig"):
+                    self.stop("Erkunden fertig, Karte gespeichert")
+                    self.letzter_grund = "ZIEL: alles erkundet, Karte gespeichert"
+                    return
                 self.gem_pose = (pose[0], pose[1], self.nav[5])
                 self.lage = (pose[0], pose[1], pose[2], self.nav[5])
                 if n == 0:
@@ -835,13 +846,15 @@ class Auto:
                     self.letzter_grund = "ZIEL: alle %d Flaggen erreicht" % n
                     return
                 if not pfad:
-                    pl, pr, info = 0.0, 0.0, "kein Weg zur Flagge %d" % (idx + 1)
+                    pl, pr, info = 0.0, 0.0, "sucht naechste unbekannte Stelle" if erk else "kein Weg zur Flagge %d" % (idx + 1)
                 else:
                     pl, pr, info = navi.folgen(pose, pfad, {"u0": hw.u0, "kV": hw.kV, "tempo": self.nav_tempo,
                                                            "dreh_pwm": self.dreh_start(), "stop": hw.stopAbstand,
                                                            "dreh_frei": self.freiraum()[2]}, self.bahn_frei)
                 pl, pr = self.tempo_regeln(pl, pr, jetzt)
-                self.app_info = "Flagge %d von %d: %s" % (idx + 1, n, info)
+                if sperr.get("vorne") and pl + pr > 0 and pl * pr >= 0:   # nie vorwaerts in eine Sperrzone (Treppe)
+                    pl, pr, info = 0.0, 0.0, "Hindernis vorne: Sperrzone"
+                self.app_info = ("Erkunden: %s" % info.replace("zur Flagge", "zum naechsten Ziel")) if erk else "Flagge %d von %d: %s" % (idx + 1, n, info)
         if self.mode in (5, 6):
             pl, pr = self.griff_regler(pl, pr, dt, jetzt)
             self.nachlernen(jetzt, pl, pr)
