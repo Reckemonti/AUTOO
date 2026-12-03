@@ -315,8 +315,8 @@ def folgen(pose, pfad, einst, vorne_frei):
     # Kurz vor der Flagge (Nico 03.12.: «fing kurz vor dem Ziel an herumzudrehen»): dort springt der Winkel zum Ziel schon
     # bei kleinem seitlichem Versatz stark -> erst ab 110 Grad auf der Stelle drehen, sonst sanft im Bogen hinfahren
     # Fahrten 03.12. abends: mit «bis 30 Grad» fuhr das Auto mit 30 Grad Fehler los und machte einen Bogen (Ecken 6-7,
-    # 7-8, 8-9). Das Drehen ist jetzt fluessig geregelt und wird zum Schluss langsamer: darum bis unter 8 Grad drehen.
-    an, bis = (110, 60) if rest < 0.6 else (50, 8)
+    # 7-8, 8-9). Darum bis unter 12 Grad drehen (Stoesse werden zum Schluss kleiner), den Rest macht die Kurve.
+    an, bis = (110, 60) if rest < 0.6 else (50, 12)
     if abs(fehler) > math.radians(an) or (_dreht and abs(fehler) > math.radians(bis)):
         if einst.get("dreh_frei", 9.9) < 0.03:
             return 0.0, 0.0, "Hindernis vorne: zum Drehen zu eng"   # -> zurueck und neu planen

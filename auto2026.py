@@ -48,13 +48,21 @@ NAV_TEMPO_MAX = 1.0   # m/s, hoechstes Tempo beim Flaggen-Abfahren (Regler in de
 JOY_TIMEOUT = 0.5   # s: kommt so lange kein Joystick-Signal vom Handy, bleibt das Auto stehen (Totmann)
 TEST = [(0.4, 0, 0.7), (0, 0, 0.3), (-0.4, 0, 0.7), (0, 0, 0.3), (0, 0.4, 0.7), (0, 0, 0.3), (0, -0.4, 0.7), (0, 0, 0.3)]
 TAKT = 0.02   # 50 Hz wie auf dem ESP32
-# Drehen auf der Stelle: fluessig statt in Stoessen (03.12. abends: Stoesse waren zu ruckelig). Kurzer Anstoss mit voller
+# Drehen auf der Stelle, Schalter «Fluessig drehen» (Test, sonst Stoesse wie bisher). Kurzer Anstoss mit voller
 # Kraft (Haftreibung), dann durchgehend mit geregelter Kraft, sodass das Auto gleichmaessig ~70 Grad/s dreht (7 Grad pro
 # LiDAR-Umdrehung: die Karte verliert sich nicht). Bleibt es stehen, kommt ein neuer Anstoss.
 DREH_RATE = math.radians(70)       # rad/s, Soll-Drehtempo
 DREH_RATE_MIN = math.radians(25)   # rad/s, langsamstes Drehtempo kurz vor dem Ziel-Winkel
 DREH_ANSTOSS = 0.07                # s, Anstoss mit voller Kraft (NAV_DREH_PWM) beim Losdrehen und wenn es stehen bleibt
-DREH_HALTE_START = 0.65            # Kraft nach dem Anstoss beim allerersten Drehen (danach gelernt)
+DREH_HALTE_START = 0.45            # Kraft nach dem Anstoss beim allerersten Drehen (danach gelernt)
+DREH_HALTE_MIN = 0.20              # tiefste Halte-Kraft (unter U0 erlaubt: in Bewegung braucht es weniger)
+# Standard (bewaehrt, Nico): Stoesse im LiDAR-Takt
+DREH_GRAD_PRO_SCAN = 10.0   # Drehen auf der Stelle: so viel Grad pro LiDAR-Umdrehung (0,1 s), Karte verliert sich nicht
+DREH_STOSS_START = 0.04     # s, erster Stoss mit voller Kraft nach jeder neuen Lage (wird nachgestellt)
+DREH_STOSS_MAX = 0.09       # s, laengster Stoss (fast durchgehend)
+DREH_STOSS_PWM = 0.45       # Kraft der Stoesse am Anfang (Wunsch 03.12.: langsam, ~40 % statt 100 %); steigt von selbst in
+                            # 5-%-Schritten, wenn das Auto damit nicht dreht (Test 02.12.: unter 40 % bewegt sich nichts)
+DREH_STOSS_PWM_MIN = 0.40   # weniger nie
 VERBESSERN_ABSTAND = 10.0          # m: «Karte verbessern» haelt nach so viel Weg an und scannt einmal rundum
 
 
@@ -177,6 +185,10 @@ class Auto:
         # Nachlernen waehrend der Fahrt (Schalter in der App): standardmaessig AUS. Es zeigt nur Vorschlaege; uebernommen wird
         # erst mit «Gelerntes speichern" (Nico 03.12.: live verstellte Werte machten das Fahren schlechter)
         self.lernen_an, self.lerner = False, None
+        try:   # Schalter «Fluessig drehen» (Test), Standard aus = Stoesse
+            self.dreh_fluessig = open(os.path.join(HIER, "drehart.txt")).read().strip() == "fluessig"
+        except OSError:
+            self.dreh_fluessig = False
         self.kalib_standard = {"u0": hw.u0, "kV": hw.kV, "spur": navi.SPUR, "dreh_pwm": hw.navDrehPwm, "trim": self.hw.trim}
         e = kalibrieren.laden()
         if e:
@@ -214,7 +226,7 @@ class Auto:
             "rechts": scan_min(a, d, 270, 5), "hdg": z["hdg"], "soll": z["cmdHdg"], "pwm": list(self.pwm),
             "wechsel": self.wechsel_txt[-10:], "protokoll_datei": self.protokoll_pfad,
             "fahrt_ordner": self.ordner, "trim": self.hw.trim, "nav_tempo": self.nav_tempo, "nav_tempo_max": NAV_TEMPO_MAX,
-            "version": self.version, "pi": pi_zustand(),
+            "version": self.version, "pi": pi_zustand(), "dreh_fluessig": getattr(self, "dreh_fluessig", False),
             "kalib": {"aktiv": self.kalib_aktiv, "boeden": kalibrieren.boeden(), "text": self.kalib_text,
                       "lernen_an": self.lernen_an, "gelernt": self.lerner.text() if self.lerner else "",
                       "gelernt_letzte": self.lerner.letzte if self.lerner else ""},
@@ -305,6 +317,13 @@ class Auto:
                 if self.lerner:
                     self.lerner.trim = self.hw.trim   # von Hand gesetzt: Nachlernen geht von hier aus weiter
                 aus("Geradeauslauf: %+.0f %%" % (self.hw.trim * 100))
+            elif c[0] == "drehart":         # Fluessig drehen ein/aus (Test)
+                self.dreh_fluessig, self.dreh_st = bool(c[1]), None
+                try:
+                    open(os.path.join(HIER, "drehart.txt"), "w").write("fluessig\n" if self.dreh_fluessig else "stoesse\n")
+                except OSError:
+                    pass
+                aus("Drehen: %s" % ("fluessig (Test)" if self.dreh_fluessig else "Stoesse"))
             elif c[0] == "lernen":          # Nachlernen ein/aus
                 self.lernen_an = bool(c[1])
                 aus("Nachlernen %s" % ("ein" if self.lernen_an else "aus"))
@@ -702,25 +721,79 @@ class Auto:
         return self.dreh_pwm_ad
 
     def dreh_regeln(self, pl, pr, jetzt, rest=None, staerke=1.0):
-        """Drehen auf der Stelle, fluessig (Nico 03.12. abends: Stoesse im LiDAR-Takt waren zu ruckelig).
-        1. Anstoss: DREH_ANSTOSS s mit voller Kraft (NAV_DREH_PWM), sonst bricht die Haftreibung nicht.
-        2. Danach durchgehend mit der Halte-Kraft. Bei jeder neuen Lage aus der Karte wird das Drehtempo gemessen und die
-           Halte-Kraft nachgestellt (Ziel DREH_RATE, zum Schluss langsamer). Die Halte-Kraft wird fuer das naechste Drehen
-           gemerkt, so beginnt jede Drehung gleich mit der passenden Kraft.
-        3. Bleibt das Auto stehen (2 Lagen hintereinander fast keine Drehung): neuer Anstoss und etwas mehr Halte-Kraft.
-        4. Keine frische Lage (> 0,25 s): anhalten (nicht blind drehen), danach wieder mit Anstoss beginnen.
-        Weniger Kraft als frueher (Stoesse mit 100 %) heisst auch: weniger Strom, weniger Spannungseinbruch am Pi.
+        """Drehen auf der Stelle. Standard: Stoesse im LiDAR-Takt (Nico, bewaehrt). Schalter in der App «Fluessig drehen»
+        (Test): durchgehend mit geregelter Kraft. Fahrten 03.12. 20:12: die erste fluessige Version drehte 200-280 Grad/s
+        und pendelte hin und her -> darum wieder Stoesse als Standard."""
+        if getattr(self, "dreh_fluessig", False):
+            return self._dreh_fluessig(pl, pr, jetzt, rest, staerke)
+        return self._dreh_stoesse(pl, pr, jetzt, rest, staerke)
+
+    def _dreh_stoesse(self, pl, pr, jetzt, rest=None, staerke=1.0):
+        """Drehen auf der Stelle in Stoessen, im Takt des LiDAR (Nico 03.12. abends: schnelles Drehen -> Karte verloren).
+        Die Motoren brauchen zum Drehen volle Kraft (langsam bleiben sie stehen). Darum: nach jeder neuen Lage aus der Karte
+        einen kurzen Stoss mit voller Kraft, dann warten bis zur naechsten Lage. Die Stosslaenge wird nachgestellt, sodass
+        pro LiDAR-Umdrehung nur ~10 Grad gedreht wird (Karte sieht das Auto fast still -> sichere Ortung).
+        Anfahren: Stoesse beginnen kurz und werden laenger (aufbauend); zum Schluss (rest klein) weniger Grad pro Stoss.
         rest = noch zu drehender Winkel (rad) oder None, staerke 0..1 (Joystick)."""
+        if pl * pr >= 0:
+            self.dreh_st = None
+            return pl, pr
+        st = getattr(self, "dreh_st", None)
+        lage = self.lage
+        if st is None or "stoss" not in st:
+            st = self.dreh_st = {"t": lage[3] if lage else 0.0, "th": lage[2] if lage else None,
+                                 "stoss": getattr(self, "dreh_stoss", DREH_STOSS_START), "start": jetzt}
+        soll = math.radians(DREH_GRAD_PRO_SCAN) * max(0.4, min(1.0, staerke))
+        if rest is not None:   # zum Schluss sanft: hoechstens die Haelfte des Rests pro Umdrehung
+            soll = max(math.radians(3), min(soll, 0.5 * rest))
+        if lage and lage[3] > st["t"]:   # neue Lage: Drehung seit der letzten messen, Stoss nachstellen
+            if st["th"] is not None and jetzt - st["start"] > 0.15:
+                d = abs((lage[2] - st["th"] + math.pi) % (2 * math.pi) - math.pi)
+                if d > 1.4 * soll:
+                    st["stoss"] *= 0.7
+                elif d < 0.6 * soll:
+                    st["stoss"] = st["stoss"] * 1.2 + 0.005
+                st["stoss"] = max(0.015, min(DREH_STOSS_MAX, st["stoss"]))
+                self.dreh_stoss = st["stoss"]   # gemerkt fuer das naechste Drehen (Boden)
+                # Kraft der Stoesse (Wunsch 03.12. 20:17: langsamer, kontrollierter, ~40 % statt 100 %):
+                # dreht er auch mit dem laengsten Stoss kaum (3 Lagen < 1/4 Soll) -> 5 % mehr; dreht er mit dem kuerzesten
+                # Stoss noch zu weit -> 3 % weniger. Gemerkt fuer das naechste Drehen.
+                kraft = getattr(self, "dreh_kraft", DREH_STOSS_PWM)
+                if d < 0.25 * soll and st["stoss"] >= DREH_STOSS_MAX * 0.99:
+                    st["schwach"] = st.get("schwach", 0) + 1
+                    if st["schwach"] >= 3:
+                        kraft, st["schwach"] = kraft + 0.05, 0
+                        aus("Drehen: zu wenig Kraft, jetzt %.0f %%" % (min(1.0, kraft) * 100))
+                else:
+                    st["schwach"] = 0
+                    if d > 2.0 * soll and st["stoss"] <= 0.016:
+                        kraft -= 0.03
+                self.dreh_kraft = max(DREH_STOSS_PWM_MIN, min(self.ctl.hw.navDrehPwm, kraft))
+            st["t"], st["th"] = lage[3], lage[2]
+        if not lage or jetzt - lage[3] > 0.25:   # keine frische Lage: nicht blind drehen
+            return 0.0, 0.0
+        if jetzt - lage[3] < st["stoss"]:
+            p = getattr(self, "dreh_kraft", DREH_STOSS_PWM)
+            return math.copysign(p, pl), math.copysign(p, pr)
+        return 0.0, 0.0
+
+    def _dreh_fluessig(self, pl, pr, jetzt, rest=None, staerke=1.0):
+        """Test: fluessig drehen. Kurzer Anstoss mit voller Kraft, danach durchgehend mit der Halte-Kraft, die je Lage
+        nachgestellt wird (Ziel DREH_RATE). Die Halte-Kraft darf UNTER U0 gehen (Fahrten 03.12.: schon bei 0,44 drehte
+        das Auto 200-280 Grad/s; einmal in Bewegung braucht es viel weniger Kraft als zum Losbrechen).
+        Vorausschauend anhalten: ist der Rest kleiner als das, was in 0,15 s noch gedreht wird, Motoren aus (Totzeit).
+        Richtungswechsel = neuer Anstoss. Stehen bleiben (3 Lagen kaum Drehung) = neuer Anstoss, etwas mehr Kraft."""
         if pl * pr >= 0:
             self.dreh_st = None
             return pl, pr
         hw = self.ctl.hw
         lage = self.lage
+        richtung = 1 if pr > 0 else -1
         st = getattr(self, "dreh_st", None)
-        if st is None:
+        if st is None or st.get("richtung") != richtung:
             st = self.dreh_st = {"t": lage[3] if lage else 0.0, "th": lage[2] if lage else None, "rate": None,
                                  "p": getattr(self, "dreh_halte", DREH_HALTE_START), "anstoss_bis": jetzt + DREH_ANSTOSS,
-                                 "steht": 0, "pause": False}
+                                 "steht": 0, "pause": False, "richtung": richtung}
         soll = DREH_RATE * max(0.4, min(1.0, staerke))
         if rest is not None:   # zum Schluss sanft: Tempo nimmt mit dem Rest-Winkel ab
             soll = max(DREH_RATE_MIN, min(soll, 2.5 * rest))
@@ -729,20 +802,22 @@ class Auto:
             if st["th"] is not None and 0.03 < dt < 0.5 and not st["pause"]:
                 ist = abs((lage[2] - st["th"] + math.pi) % (2 * math.pi) - math.pi) / dt
                 st["rate"] = ist if st["rate"] is None else 0.5 * st["rate"] + 0.5 * ist
-                if jetzt > st["anstoss_bis"] + 0.15:   # Messung kurz nach dem Anstoss sagt nichts ueber die Halte-Kraft
-                    f = (soll - st["rate"]) / soll       # > 0: zu langsam
-                    # langsam weniger, schneller mehr Kraft (weniger ist gefaehrlich: unter der Halte-Grenze bleibt er stehen)
-                    boden = max(hw.u0, getattr(self, "dreh_boden", hw.u0))
-                    st["p"] = max(boden, min(hw.navDrehPwm, st["p"] + max(-0.015, min(0.04, 0.10 * f))))
+                if jetzt > st["anstoss_bis"] + 0.15:
+                    v = st["rate"] / soll
+                    schritt = -0.05 if v > 2.0 else (-0.02 if v > 1.2 else (0.02 if v < 0.7 else 0.0))
+                    boden = max(DREH_HALTE_MIN, getattr(self, "dreh_boden", DREH_HALTE_MIN))
+                    st["p"] = max(boden, min(hw.navDrehPwm, st["p"] + schritt))
                     self.dreh_halte = st["p"]
                     st["steht"] = st["steht"] + 1 if ist < 0.25 * soll else 0
-                    if st["steht"] >= 2:   # bleibt stehen: neu anstossen; diese Kraft reicht nicht -> Untergrenze merken
-                        self.dreh_boden = min(hw.navDrehPwm, st["p"] + 0.04)
+                    if st["steht"] >= 3:   # bleibt stehen: neu anstossen; diese Kraft reicht nicht -> Untergrenze merken
+                        self.dreh_boden = min(hw.navDrehPwm, st["p"] + 0.03)
                         st["anstoss_bis"], st["steht"], st["rate"] = jetzt + DREH_ANSTOSS, 0, None
-                        st["p"] = self.dreh_halte = max(self.dreh_boden, st["p"] + 0.05)
+                        st["p"] = self.dreh_halte = max(self.dreh_boden, st["p"])
             st["t"], st["th"], st["pause"] = lage[3], lage[2], False
         if not lage or jetzt - lage[3] > 0.25:   # keine frische Lage: anhalten; beim Weiterdrehen neu anstossen
             st["pause"], st["anstoss_bis"], st["rate"] = True, 0.0, None
+            return 0.0, 0.0
+        if rest is not None and st["rate"] and rest < st["rate"] * 0.15:   # vorausschauend aus (dreht noch nach)
             return 0.0, 0.0
         if st["anstoss_bis"] == 0.0:             # nach einer Pause: Anstoss jetzt beginnen
             st["anstoss_bis"] = jetzt + DREH_ANSTOSS
@@ -1040,7 +1115,8 @@ class Auto:
         if self.mode in (5, 6):
             pl, pr = self.griff_regler(pl, pr, dt, jetzt)
             self.nachlernen(jetzt, pl, pr)
-        self.hw.motoren(pl, pr)
+        # fluessig drehen: Halte-Kraft darf unter U0 liegen (roh = ohne Untergrenze), sonst wie immer
+        self.hw.motoren(pl, pr, roh=pl * pr < 0 and getattr(self, "dreh_fluessig", False))
         self.pwm = (pl, pr)
         self.modell_weg(pl, pr, dt)
 
